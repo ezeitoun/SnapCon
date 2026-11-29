@@ -6,6 +6,10 @@ Since version 0.7.2, SnapCon includes a beta connector for Bambu Lab printers:
 
 
 # SnapCon
+**Built by makers. Free for makers.**
+
+Website and documentation: **[snapcon.app](https://snapcon.app)** · [Get started](https://snapcon.app/docs/install/) · [User manual](https://snapcon.app/docs/)
+
 SnapCon is a local-first fleet management platform built primarily for Snapmaker U1 print farms.
 
 The project was created to manage my own small farm of 25 Snapmaker U1 printers. Its architecture, interface, and ongoing development are centered around the capabilities, workflows, and operational needs of the U1.
@@ -38,9 +42,17 @@ SnapCon began as a personal project for managing my own printers. An early versi
 SnapCon is intended primarily for Snapmaker U1 owners and farm operators who need a practical, centralized, and locally controlled way to manage multiple printers from one interface.
 
 ---
-Enjoying SnapCon? Consider buying me a coffee (or two).
+## Support SnapCon
+
+SnapCon is free. There are two ways to support it:
+
+**Enjoying SnapCon? Buy me a hot chocolate (or two).**
 Every bit helps fund new printers so I can expand support to more models.
-[![Buy Me A Coffee](https://cdn.buymeacoffee.com/buttons/default-orange.png)](https://buymeacoffee.com/ebzed)
+
+[![Buy me a hot chocolate](https://cdn.buymeacoffee.com/buttons/default-orange.png)](https://buymeacoffee.com/ebzed)
+
+**Buying a Snapmaker U1? Use the [SnapCon referral link](https://snapmaker-us.myshopify.com?ref=pixelprints-us).**
+Ordering through this link helps fund SnapCon's development, and gets you 5% off on the Snapmaker website.
 
 ---
 ## SnapCon Core Features
