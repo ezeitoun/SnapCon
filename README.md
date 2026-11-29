@@ -8,6 +8,8 @@ Since version 0.7.2, SnapCon includes a beta connector for Bambu Lab printers:
 # SnapCon
 **Built by makers. Free for makers.**
 
+![SnapCon fleet dashboard](./docs/screens/fleet-rows.webp)
+
 Website and documentation: **[snapcon.app](https://snapcon.app)** · [Get started](https://snapcon.app/docs/install/) · [User manual](https://snapcon.app/docs/)
 
 SnapCon is a local-first fleet management platform built primarily for Snapmaker U1 print farms.
@@ -64,11 +66,11 @@ button in the top bar (⊞ icon). Which views that button cycles through or whet
 #### Regular View
 The default view, every printer as a full card: stats bar, filament lanes, progress, and every control  
 on screen at once. Best for smaller fleets, or whenever you want the complete picture for each printer without drilling in.
-![regular](./docs/regular.png)
+![regular](./docs/screens/view-full.webp)
 
 #### Compact View
 The same cards, shrunk down, smaller stats, fewer buttons, no filament-lane detail. Built for fitting a larger fleet on one screen.
-![compact](./docs/compact.png)
+![compact](./docs/screens/view-compact.webp)
 
 #### Camera View  
 A grid focused on each printer's live camera feed, refreshed on an interval you control (with optional staggered refresh so a large fleet's cameras don't all fire at once). Printers without a camera, or with a broken feed, show a retryable placeholder instead. Shares a toolbar with List View: status tabs, tag filter, multi-select with bulk Pause/Resume/Cancel, and tag editing.
@@ -76,7 +78,7 @@ A grid focused on each printer's live camera feed, refreshed on an interval you 
 
 #### List View
 The same fleet as a dense, sortable table, one row per printer, with file thumbnail, a real progress bar, remaining time and layer count, and a filament column showing each loaded toolhead as a colored chip. Uses the same toolbar, multi-select, and bulk actions as Camera View.
-![List](./docs/List.png)
+![List](./docs/screens/view-list.webp)
 
 Regardless of view, when "No Sort" (the default) is selected you can reorder printers manually via  
 drag-and-drop, dragging from the printer's status badge to the desired position. Sort by Status,  
@@ -90,7 +92,7 @@ The Plate button Shows up on a printer card's footer only while it's actively pr
 
 Clicking it opens a modal with two synced views of the same plate:
 
-![exclude](./docs/exclude.png)
+![exclude](./docs/screens/plate-exclude.webp)
 
 1. A visual map rendered from the actual gcode object outlines, overlaid on a photo of the real U1 bed so objects appear exactly where they physically sit.  
 2. A list below/beside it, one row per object.
@@ -113,7 +115,7 @@ There's no "undo", once an object is skipped, it's permanently marked skipped fo
 
 <p>
   <img
-    src="./docs/bulk-heat.png"
+    src="./docs/screens/bulk-heat.webp"
     alt="Bulk heat control"
     width="48%"
     align="left"
@@ -139,7 +141,7 @@ dialog stops any staggered run still in progress.
 
 <p>
   <img
-    src="./docs/Maintenance.png"
+    src="./docs/screens/maintenance.webp"
     alt="Bulk heat control"
     width="48%"
     align="left"
@@ -176,7 +178,7 @@ The General tab contains the core settings that control where SnapCon finds prin
 
 <p>
   <img
-    src="./docs/settings.png"
+    src="./docs/screens/settings-general.webp"
     alt="Bulk heat control"
     width="48%"
     align="left"
@@ -199,7 +201,7 @@ The View tab controls how the printer fleet is displayed and how the view-switch
 
 <p>
   <img
-    src="./docs/view.png"
+    src="./docs/screens/settings-view.webp"
     alt="Bulk heat control"
     width="48%"
     align="left"
@@ -220,7 +222,7 @@ The View tab controls how the printer fleet is displayed and how the view-switch
 
 <p>
   <img
-    src="./docs/notification.png"
+    src="./docs/screens/settings-notifications.webp"
     alt="Bulk heat control"
     width="48%"
     align="left"
@@ -257,7 +259,7 @@ SnapCon is built primarily around the Snapmaker U1. Its Klipper/Moonraker-based 
 
 <p>
   <img
-    src="./docs/printers.png"
+    src="./docs/screens/settings-printers.webp"
     alt="Bulk heat control"
     width="48%"
     align="left"
@@ -292,7 +294,7 @@ Enable User Access Management, Turns login protection on or off. When disabled, 
 
 <p>
   <img
-    src="./docs/users.png"
+    src="./docs/screens/settings-users.webp"
     alt="Bulk heat control"
     width="48%"
     align="left"
@@ -320,7 +322,7 @@ User Access Management is required for Remote Access. SnapCon will not enable Re
 ## Remote Access
 <p>
   <img
-    src="./docs/remoteaccess.png"
+    src="./docs/screens/settings-remote-access.webp"
     alt="Bulk heat control"
     width="48%"
     align="left"
@@ -346,7 +348,7 @@ Remote Access cannot be enabled unless User Access Management is active and at l
 ### Queue Management
 <p>
   <img
-    src="./docs/queue-settings.png"
+    src="./docs/screens/settings-queue.webp"
     alt="Queue Management Settings"
     width="48%"
     align="left"
@@ -359,7 +361,7 @@ At this stage, Queue Management supports a Per-Printer Queue model, where each p
 <br clear="all">
 
 Once enabled, Queue Management gets its own full-page dashboard, accessible from the same view selector used for Compact, Camera, and List views. It can also be configured as your default view in Settings.
-![Queue View](./docs/Queue-View.png)
+![Queue View](./docs/screens/view-print-farm.webp)
 
 Fleet Overview: A sticky header provides an at-a-glance view of overall fleet utilization, showing how many printers are actively printing out of the total available, along with quick counts for Printing, Idle, Awaiting Sign-off, and Parts Today.
 
@@ -377,7 +379,7 @@ Auto-Balance, Printer Pools can optionally enable automatic queue balancing. Whe
 
 <p>
   <img
-    src="./docs/queue-filemanager.png"
+    src="./docs/screens/send-to-queue.webp"
     alt="Queue Management File Manager"
     width="48%"
     align="left"
@@ -410,7 +412,7 @@ The Audit Trail can be filtered by date range, category, or free-text search, ma
 
 Logs are retained for 90 days by default, with the retention period configurable in Settings. Older entries are automatically pruned based on the configured retention policy.
 
-![audit trail](./docs/audit-trail.png)
+![audit trail](./docs/screens/settings-logs.webp)
 
 ### Cost Tracking
 Set an average filament cost (per spool) and an electricity rate ($/kWh), and SnapCon estimates filament +
@@ -477,7 +479,7 @@ any other slicer) runs on the same machine as SnapCon. This is the same mechanis
 
 ### Experimental Orca "Plugin"
 For those who prefer working with Orca Slicer instead of Snapmaker Orca (Snorca), an option was added to "connect" Orca to SnapCon using the CLI hook above.
-![orca](./docs/orca.png)
+![orca](./docs/screens/orca-page.webp)
 This is an experimental feature, to get it working, configure your connection as shown below:
 ![orcaset](./docs/orcaset.png)
 **Hostname**: enter the actual hostname/IP of the printer
