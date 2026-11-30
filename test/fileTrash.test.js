@@ -148,13 +148,34 @@ test("a file in use is refused, and so is one that became in use while the delet
 test("one file failing never stops or changes the others", async t => {
   const folder = folderWith(t, { "a.gcode": "a", "b.gcode": "b", "c.gcode": "c" });
   const io = diskIo();
-  io.rename = async (a, b) => { if (a.endsWith("b.gcode")) throw Object.assign(new Error("permission denied"), { code: "EACCES" }); return io._disk.rename(a, b); };
+  // The system's message as Node writes it: with both full paths.
+  io.rename = async (a, b) => { if (a.endsWith("b.gcode")) throw Object.assign(new Error(`EACCES: permission denied, rename '${a}' -> '${b}'`), { code: "EACCES" }); return io._disk.rename(a, b); };
   const out = await run(folder, [{ sub: "", name: "a.gcode" }, { sub: "", name: "b.gcode" }, { sub: "", name: "c.gcode" }], { io });
   assert.deepEqual(out.results.map(r => r.ok), [true, false, true]);
-  assert.equal(out.results[1].error, "permission denied");
+  // Reported 2026-11-27: that message went to the browser as it was, showing
+  // the server's folder path to whoever deleted. The answer now says what
+  // kind of failure it was, in SnapCon's words, and never names a path.
+  assert.equal(out.results[1].error, "Not deleted: SnapCon is not allowed to change this file or its folder");
+  assert.equal(out.results[1].code, "error");
+  assert.equal(JSON.stringify(out.results).includes(folder), false, "no server path in the answer");
   assert.ok(fs.existsSync(path.join(folder, "b.gcode")));
   const m = JSON.parse(fs.readFileSync(path.join(batchDir(folder), "manifest.json"), "utf8"));
   assert.deepEqual(m.files.map(f => f.path), ["a.gcode", "c.gcode"]);
+});
+
+test("a failure the system reports is put in SnapCon's words: never the system's message, never a path", async t => {
+  const cases = [["EACCES", /not allowed to change/], ["EPERM", /not allowed to change/], ["EROFS", /not allowed to change/],
+    ["EBUSY", /in use by another program/], ["EIO", /reported an error \(EIO\)/], [undefined, /reported an error$/]];
+  for (const [code, want] of cases) {
+    const folder = folderWith(t, { "a.gcode": "a" });
+    const io = diskIo();
+    io.rename = async (a, b) => { throw Object.assign(new Error(`${code}: something, rename '${a}' -> '${b}'`), code ? { code } : {}); };
+    const out = await run(folder, [{ sub: "", name: "a.gcode" }], { io });
+    assert.match(out.results[0].error, want, String(code));
+    assert.match(out.results[0].error, /^Not deleted: /);
+    assert.equal(JSON.stringify(out.results).includes(folder), false, String(code));
+    assert.ok(fs.existsSync(path.join(folder, "a.gcode")));
+  }
 });
 
 test("a folder that stops answering leaves every later file untouched, and says which one is uncertain", async t => {

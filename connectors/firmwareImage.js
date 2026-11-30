@@ -231,5 +231,34 @@ function firmwareVersionPart(reported) {
   return reported ? String(reported).split("_")[0] : null;
 }
 
-module.exports = { inspectFirmwareImage, compatibilityFor, parseFilename,
+// ---- stock or custom firmware ----
+// Read from real printers (2026-11-28): a stock U1 reports its build as
+// "<a>.<b>.<c>.<build>_<yyyymmddhhmmss>" ("2.1.2.159_20261110113009",
+// "1.6.0.267_20260815150420"); a custom build reports a name instead
+// ("2.1.2-paxx12-develop-258e4ac"). The same text is in
+// system.get_device_info.fullversion and in Moonraker's printer/info
+// software_version.
+//
+// Custom = the version carries letters. A version of digits, dots and one
+// underscore is stock or simply short ("2.1.2"), never custom; nothing read is
+// unknown, not custom. The name is the first plain word after the numbers, or
+// null: what a printer says is shown to people, so it is bounded and only
+// letters and digits are taken from it.
+function customFirmware(version) {
+  const v = typeof version === "string" ? version.trim() : "";
+  if (!v || !/[A-Za-z]/.test(v.replace(/^v(?=\d)/i, ""))) return null;
+  const rest = v.replace(/^v?[\d._]+/i, "").replace(/^[-+ ]+/, "");
+  const name = (/^[A-Za-z][A-Za-z0-9]*/.exec(rest) || [""])[0].slice(0, 24);
+  return { version: v.slice(0, 80), name: name || null };
+}
+// Why a firmware update leaves this printer alone, or null when it may go
+// ahead. An update replaces whatever firmware is installed: a custom build is
+// only replaced when the operator asked for that in so many words.
+function customFirmwareRefusal(printerName, installedVersion, allow) {
+  const custom = customFirmware(installedVersion);
+  if (!custom || allow === true) return null;
+  return `${printerName} runs custom firmware (${custom.version}) and was not updated: an update would replace it. Turn on "Also update printers running custom firmware" to do that.`;
+}
+
+module.exports = { customFirmware, customFirmwareRefusal, inspectFirmwareImage, compatibilityFor, parseFilename,
                    firmwareBuildId, firmwareVersionPart, EXPECTED_CHIP };

@@ -458,6 +458,11 @@ html.ui-refresh .pcard .foot:has(> .btn-chip:nth-child(4)) > .btn-chip img{width
 @container cardfoot (max-width: calc(18.2ch + 144px)){
   html.ui-refresh .pcard .foot > .btn-chip{--ar-primary:64px; --ar-pad:2px; --ar-icon:13px; --ar-icon-gap:3px; --ar-gap:3px; --ar-font:11px;}
 }
+/* The narrowest card in a wide system font: the step above still left the
+   longest row 8px short there, and it wrapped. */
+@container cardfoot (max-width: calc(18.2ch + 126px)){
+  html.ui-refresh .pcard .foot > .btn-chip{--ar-primary:60px; --ar-pad:2px; --ar-icon:12px; --ar-icon-gap:3px; --ar-gap:2px; --ar-font:11px;}
+}
 
 /* One width for Print and for Resume, on every card; 1px sides so that the
    width, not the label, sets the size, also at the narrowest steps, where

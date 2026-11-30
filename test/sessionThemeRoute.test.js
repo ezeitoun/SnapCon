@@ -14,13 +14,13 @@ const path = require("path");
 const net = require("net");
 const http = require("http");
 const { spawn } = require("child_process");
+const { startOwnServer } = require("./helpers/ownServer");
 const auth = require("../auth");
 
 const ROOT = path.join(__dirname, "..");
 const NOT_LINKED = /^(config\.json.*|users\.json|data|gcode|notify-token\.json|.*-data|locales|\.git|dist|queued-files\.json)$/;
 const skip = process.platform === "win32" ? "symlinks need privileges on Windows" : false;
 const REFUSED = "theme must be \"light\" or \"dark\"";
-const freePort = () => new Promise(r => { const s = net.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
 const call = (port, method, url, { body, cookie } = {}) => new Promise((resolve, reject) => {
   const data = body === undefined ? null : JSON.stringify(body);
   const headers = {};
@@ -33,20 +33,22 @@ const call = (port, method, url, { body, cookie } = {}) => new Promise((resolve,
 });
 
 async function boot(t, { users } = {}) {
-  const port = await freePort();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "snapcon-theme-"));
   for (const e of fs.readdirSync(ROOT)) if (!NOT_LINKED.test(e)) fs.symlinkSync(path.join(ROOT, e), path.join(dir, e));
-  fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ port, usersEnabled: !!users, printers: [{ id: "p_sample0001", name: "Sim A", connector: "dummy-simulator" }] }));
   const usersPath = path.join(dir, "users.json");
   if (users) fs.writeFileSync(usersPath, JSON.stringify({ users }, null, 2));
-  const child = spawn(process.execPath, ["--preserve-symlinks", "--preserve-symlinks-main", path.join(dir, "server.js")], { cwd: os.tmpdir(), stdio: "ignore" });
+  // Its own server, on a port that is really its own (helpers/ownServer.js).
+  const { port, child } = await startOwnServer(port => {
+    fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ port, usersEnabled: !!users, printers: [{ id: "p_sample0001", name: "Sim A", connector: "dummy-simulator" }] }));
+    return spawn(process.execPath, ["--preserve-symlinks", "--preserve-symlinks-main", path.join(dir, "server.js")], { cwd: os.tmpdir(), stdio: ["ignore", "pipe", "ignore"] });
+  });
   t.after(async () => { child.kill("SIGKILL"); await new Promise(r => child.once("exit", r)); fs.rmSync(dir, { recursive: true, force: true }); });
   let up = null;
   for (let i = 0; i < 100 && !up; i++) { try { up = await call(port, "GET", "/api/session"); } catch { await new Promise(r => setTimeout(r, 200)); } }
   assert.ok(up, "the server answered within 20 s");
   const stored = () => JSON.parse(fs.readFileSync(usersPath, "utf8")).users;
   const raw = () => fs.existsSync(usersPath) ? fs.readFileSync(usersPath, "utf8") : null;
-  return { port, up: up.body, stored, raw };
+  return { port, dir, usersPath, up: up.body, stored, raw };
 }
 
 async function account(loginName, role, password) {
@@ -102,4 +104,23 @@ test("with User Access Management off there is no account to save a theme for: 4
     assert.deepEqual([r.status, r.body.error], [400, "Per-user theme requires User Access Management"]);
   }
   assert.equal(s.raw(), null);
+});
+
+// The safeguard of pathSafety.js (makeErrorPathScrubber) on a real route: the
+// users file cannot be written, and the route answers with the system's own
+// message, which names the file's full path.
+const asRoot = process.getuid && process.getuid() === 0 ? "root ignores file permissions" : false;
+test("a failure's text names the server's folder to an Admin only", { skip: skip || asRoot }, async t => {
+  const s = await boot(t, { users: [await account("viewer", "view", "synthetic-viewer-pass"), await account("boss", "admin", "synthetic-admin-pass")] });
+  const signIn = async (loginName, password) => (await call(s.port, "POST", "/api/login", { body: { loginName, password } })).setCookie.map(c => c.split(";")[0]).join("; ");
+  const viewer = await signIn("viewer", "synthetic-viewer-pass"), admin = await signIn("boss", "synthetic-admin-pass");
+  fs.chmodSync(s.usersPath, 0o444);
+  t.after(() => { try { fs.chmodSync(s.usersPath, 0o644); } catch {} });
+  const asViewer = await call(s.port, "POST", "/api/session/theme", { body: { theme: "dark" }, cookie: viewer });
+  assert.equal(asViewer.status, 500);
+  assert.equal(asViewer.body.error.includes(s.dir), false, "no server folder for a View user: " + asViewer.body.error);
+  assert.match(asViewer.body.error, /^EACCES: permission denied, open '\[server folder\]\/users\.json'$/);
+  const asAdmin = await call(s.port, "POST", "/api/session/theme", { body: { theme: "dark" }, cookie: admin });
+  assert.equal(asAdmin.status, 500);
+  assert.ok(asAdmin.body.error.includes(path.join(s.dir, "users.json")), "an Admin sees where: " + asAdmin.body.error);
 });

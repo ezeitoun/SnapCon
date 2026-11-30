@@ -204,7 +204,7 @@ test("a card's row: the rules that apply the sizes outrank the classic pills' ow
 
 test("a card's row: one set of sizes for every row, by its width, never by how many actions it has", () => {
   const steps = ALL.filter(r => r.below);
-  assert.equal(steps.length, 6);
+  assert.equal(steps.length, 7);
   for (const s of steps) {
     assert.equal(s.sel, ROW + " > .btn-chip", "every button of every row");
     assert.match(s.below, /^calc\([\d.]+ch \+ \d+px\)$/, "in ch, so it follows the font: " + s.below);
@@ -236,9 +236,12 @@ test("a card's row too narrow for the mockup's sizes tightens in steps, and neve
     last = now;
   }
   assert.ok(last.font >= 11, "the label is never smaller than 11px");
-  assert.ok(last.icon >= 13, "the icon is never smaller than 13px");
-  assert.ok(last.pad >= 2 && last.gap >= 3 && last["icon-gap"] >= 3, "nothing touches");
-  assert.ok(last.primary >= 64, "Print and Resume keep a width of their own");
+  // The last step (2026-11-27) is for the narrowest card in a wide system
+  // font, where the row was 8px short and wrapped: one pixel off the icon and
+  // the spacing, four off the shared width. The label keeps its 11px.
+  assert.ok(last.icon >= 12, "the icon is never smaller than 12px");
+  assert.ok(last.pad >= 2 && last.gap >= 2 && last["icon-gap"] >= 3, "nothing touches");
+  assert.ok(last.primary >= 60, "Print and Resume keep a width of their own");
 });
 
 test("a card's row: E-Stop at the far right, and room for its divider", () => {

@@ -45,4 +45,77 @@ function resolveWithinFolder(sub, folder) {
   return isPathWithinFolder(resolved, folder) ? resolved : null;
 }
 
-module.exports = { isPathWithinFolder, resolveWithinFolder };
+// ---- Server folders in error texts ----
+// About sixty routes answer a failure with the error's own message, and a
+// system error names full paths ("EACCES: permission denied, open
+// '/home/…/users.json'"). Instead of trusting each of them, every JSON answer
+// passes through makeErrorPathScrubber() (mounted once in server.js): for
+// anyone but an Admin, a known server folder inside an `error` text is cut
+// down to what that person may know. Only `error` texts are touched (the
+// answer's own, and those of its `results`), never data a route sends on
+// purpose, and never the status code. An Admin gets the whole text: the same
+// folders are shown to an Admin in Settings.
+//
+// roots: { shared: [folders whose inside the person browses anyway: the
+// G-code folder], hidden: [every other server folder] }. A path inside a
+// shared folder is shown relative to it, as the file browser shows it; a
+// hidden folder is replaced by "[server folder]". The longest folder is
+// applied first; a name that merely starts the same ("/mnt/FilesOld" against
+// "/mnt/Files") is not touched. Windows folders match in either slash and
+// any letter case.
+function scrubServerPaths(text, roots) {
+  if (typeof text !== "string" || !text) return text;
+  const list = [];
+  for (const [kind, arr] of [["shared", (roots && roots.shared) || []], ["hidden", (roots && roots.hidden) || []]]) {
+    for (const r of arr) {
+      if (typeof r !== "string") continue;
+      const root = r.replace(/[\\/]+$/, "");
+      if (root.length < 2 || /^[A-Za-z]:$/.test(root)) continue;      // never "/" or a bare drive
+      list.push({ kind, root });
+    }
+  }
+  list.sort((a, b) => b.root.length - a.root.length);
+  let out = text;
+  for (const { kind, root } of list) {
+    const win = /^[A-Za-z]:[\\/]/.test(root) || root.includes("\\");
+    const pattern = root.split(/[\\/]/).map(p => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(win ? "[\\\\/]" : "/");
+    const re = new RegExp(pattern + "(?:([\\\\/])|(?![A-Za-z0-9_.-]))", win ? "gi" : "g");
+    out = out.replace(re, (m, sep) => kind === "shared" ? (sep ? "" : "[G-code folder]") : "[server folder]" + (sep || ""));
+  }
+  return out;
+}
+function scrubErrorBody(body, roots) {
+  let out = body;
+  if (typeof body.error === "string") {
+    const e = scrubServerPaths(body.error, roots);
+    if (e !== body.error) out = { ...out, error: e };
+  }
+  if (Array.isArray(body.results)) {
+    let changed = false;
+    const results = body.results.map(x => {
+      if (!x || typeof x !== "object" || typeof x.error !== "string") return x;
+      const e = scrubServerPaths(x.error, roots);
+      if (e === x.error) return x;
+      changed = true;
+      return { ...x, error: e };
+    });
+    if (changed) out = { ...out, results };
+  }
+  return out;
+}
+// roots() and isAdmin(req) are read when the answer is sent, so they see the
+// folders as configured now and the person the auth middleware resolved.
+function makeErrorPathScrubber({ roots, isAdmin }) {
+  return function errorPathScrubber(req, res, next) {
+    const json = res.json.bind(res);
+    res.json = body => {
+      let out = body;
+      try { if (body && typeof body === "object" && !Array.isArray(body) && !isAdmin(req)) out = scrubErrorBody(body, roots()); }
+      catch { out = body; }      // the safeguard never turns an answer into a failure
+      return json(out);
+    };
+    next();
+  };
+}
+
+module.exports = { isPathWithinFolder, resolveWithinFolder, scrubServerPaths, makeErrorPathScrubber };

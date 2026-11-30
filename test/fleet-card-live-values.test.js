@@ -241,12 +241,14 @@ test("updateFleetCardLiveValues is called exactly where a card is REUSED, never 
   const i = appSrc.indexOf("function reconcileFleetCards(");
   const fn = appSrc.slice(i, appSrc.indexOf("\n}", i));
   assert.match(fn, /cached\.sig===sig\)\{ el=cached\.el; rebuilt=false; updateFleetCardLiveValues\(el, p\);/);
-  // The rebuild branch is what tears the camera session down; the reuse
-  // branch must not reach it.
+  // Only a rebuilt card reaches the step that decides about the camera
+  // session; the reuse branch must not. Since 2026-11-29 that step keeps a
+  // live picture the new card's tile took over, and closes it otherwise
+  // (camRtcAfterRedraw; test/cameraTileReconnect.test.js).
   const reuseIdx = fn.indexOf("updateFleetCardLiveValues");
-  const closeIdx = fn.indexOf("closeCamRtc(p.id)");
-  assert.ok(closeIdx > reuseIdx, "closeCamRtc must remain in the rebuild branch below the reuse branch");
-  assert.equal((fn.match(/closeCamRtc\(p\.id\)/g) || []).length, 1, "exactly one teardown site, in the rebuild branch");
+  const closeIdx = fn.indexOf("if(rebuilt && cached) camRtcAfterRedraw(p.id, el);");
+  assert.ok(closeIdx > reuseIdx, "the camera decision stays in the rebuild path, below the reuse branch");
+  assert.equal((fn.match(/camRtcAfterRedraw\(/g) || []).length, 1, "exactly one such site");
 });
 
 test("every field removed from the signature has a data-live hook in buildCardHtml", () => {

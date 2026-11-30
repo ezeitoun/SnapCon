@@ -12,7 +12,7 @@ function lookupKlipperError(code, msg){
   return{code, title:entry?entry.t:(code||t("fleet.error_panel.unknown_error_title")), description:(entry&&entry.d)||msg||code||'', url:entry?entry.u:''};
 }
 const $ = id => document.getElementById(id);
-const VERSION = "2026.11.1";
+const VERSION = "2026.11.2";
 // A session that expired mid-use (idle timeout, or an Admin deleted the
 // account) shows the login overlay again on the next call rather than
 // leaving the UI silently broken.
@@ -872,14 +872,69 @@ function camRtcCleanupEntry(entry){
   if(entry.video){ try{ entry.video.srcObject=null; }catch{} }
 }
 function closeCamRtc(id){
+  // Closed on purpose (scrolled away, another view): nothing is to reconnect.
+  const r=CAM_RTC_RETRY.get(id);
+  if(r){ clearTimeout(r.timer); CAM_RTC_RETRY.delete(id); }
+  const h=CAM_RTC_HIDE.get(id);
+  if(h){ clearTimeout(h.timer); CAM_RTC_HIDE.delete(id); }
   const entry=CAM_RTC.get(id);
   if(!entry) return;
   camRtcCleanupEntry(entry);
   CAM_RTC.delete(id);
 }
 function closeAllCamRtc(){
+  for(const r of CAM_RTC_RETRY.values()) clearTimeout(r.timer);
+  CAM_RTC_RETRY.clear();
+  for(const h of CAM_RTC_HIDE.values()) clearTimeout(h.timer);
+  CAM_RTC_HIDE.clear();
   for(const entry of CAM_RTC.values()) camRtcCleanupEntry(entry);
   CAM_RTC.clear();
+}
+// ---- a live tile whose connection drops reconnects by itself ----
+// A connection that was up and then dropped (the device ends sessions; a
+// network blip) used to be cleaned up and nothing more: the tile stayed dark
+// until a scroll made the visibility observer fire again (owner, 2026-11-29,
+// the Creality SPARKX i7 in Camera view). A Camera view tile that was showing
+// a picture, is still in the page and is on screen now reconnects: after 2 s,
+// then 5, 10, 20 and 30 s while it keeps failing, five tries in a row at
+// most; a connection that has held for a minute starts the count again.
+// Left as it was: a tile that is off screen (the observer opens it when it
+// comes back), a connection that never came up (its message stays), and the
+// camera button's dialog (not a tile: its video has no data-camrtc).
+const CAM_RTC_RETRY=new Map(); // printer id -> { n, timer, upAt }
+const CAM_RTC_RETRY_MS=[2000,5000,10000,20000,30000];
+function camRtcRetryDelay(n){ return CAM_RTC_RETRY_MS[Math.min(n, CAM_RTC_RETRY_MS.length-1)]; }
+function camRtcTileOnScreen(video){
+  if(!video||!video.isConnected) return false;
+  const r=video.getBoundingClientRect();
+  return r.width>0 && r.bottom>-200 && r.top<(window.innerHeight||0)+200;
+}
+function camRtcUp(id){
+  const r=CAM_RTC_RETRY.get(id);
+  if(r) r.upAt=Date.now();
+}
+function camRtcReconnectLater(id, url, video){
+  const r=CAM_RTC_RETRY.get(id)||{ n:0, timer:null, upAt:0 };
+  if(r.upAt && Date.now()-r.upAt>60000) r.n=0;       // it had held: a fresh count
+  r.upAt=0;
+  clearTimeout(r.timer);
+  if(r.n>=CAM_RTC_RETRY_MS.length){ CAM_RTC_RETRY.delete(id); return; }
+  const wait=camRtcRetryDelay(r.n);
+  r.n++;
+  CAM_RTC_RETRY.set(id, r);
+  r.timer=setTimeout(()=>{
+    r.timer=null;
+    if(CAM_RTC_RETRY.get(id)!==r) return;                       // closed on purpose meanwhile
+    if(CAM_RTC.has(id) || !camRtcTileOnScreen(video)){ CAM_RTC_RETRY.delete(id); return; }
+    openCamRtc(id, url, video).catch(()=>{ if(CAM_RTC_RETRY.get(id)===r) camRtcReconnectLater(id, url, video); });
+  }, wait);
+}
+function camRtcDropped(id, pc){
+  const cur=CAM_RTC.get(id);
+  if(!cur||cur.pc!==pc) return;
+  const video=cur.video, url=cur.url, wasUp=cur.state==="connected";
+  cur.state="closed"; camRtcCleanupEntry(cur); CAM_RTC.delete(id);
+  if(wasUp && video && video.dataset && video.dataset.camrtc!==undefined && camRtcTileOnScreen(video)) camRtcReconnectLater(id, url, video);
 }
 // Non-trickle ICE, matching what the device's own page does: it answers only
 // once candidate gathering has finished, so the offer is posted after the
@@ -887,11 +942,27 @@ function closeAllCamRtc(){
 function camRtcGatheringComplete(pc){
   if(pc.iceGatheringState==="complete") return Promise.resolve();
   return new Promise(resolve=>{
-    const done=()=>{ if(pc.iceGatheringState==="complete"){ pc.removeEventListener("icegatheringstatechange",done); resolve(); } };
-    pc.addEventListener("icegatheringstatechange",done);
-    // The device answers a fully-gathered offer; a host that never reaches
-    // "complete" (no network path at all) must not hang the tile forever.
-    setTimeout(()=>{ pc.removeEventListener("icegatheringstatechange",done); resolve(); }, 4000);
+    let settled=false, cap=null, early=null;
+    const finish=()=>{
+      if(settled) return;
+      settled=true; clearTimeout(cap); clearTimeout(early);
+      pc.removeEventListener("icegatheringstatechange",onState); pc.removeEventListener("icecandidate",onCandidate);
+      resolve();
+    };
+    const onState=()=>{ if(pc.iceGatheringState==="complete") finish(); };
+    // Measured on two Creality SPARKX i7 (2026-11-29): with the outside
+    // address server the browser has its usable address after about 40 ms,
+    // but gathering never reaches "complete" within the cap below, so every
+    // connection waited the whole 4 s before the printer was even asked.
+    // Going ahead 150 ms after that address arrives gave the first picture in
+    // 0.8 to 1.6 s instead of 5 s. (Without the outside server the browser
+    // only offers a hidden name for itself, and the i7 never connected.)
+    const onCandidate=e=>{ if(e.candidate&&e.candidate.type==="srflx"&&!early) early=setTimeout(finish,150); };
+    pc.addEventListener("icegatheringstatechange",onState);
+    pc.addEventListener("icecandidate",onCandidate);
+    // The device answers a gathered offer; a host that never gets that far
+    // (no network path at all) must not hang the tile forever.
+    cap=setTimeout(finish, 4000);
   });
 }
 // base64(JSON{type:"offer",sdp}) in, base64(JSON{type:"answer",sdp}) out.
@@ -919,6 +990,24 @@ async function openCamRtc(id, url, video){
   const entry={ pc:null, video, state:"connecting", url, stream:null };
   CAM_RTC.set(id,entry);
   try{
+    // The Extended Firmware's camera ("extfw:<camera>"): the printer makes
+    // the offer and the messages pass through SnapCon (paxxPeer). The entry
+    // is the same kind as any other tile's, so the observer, the re-use on a
+    // redraw and closeCamRtc() treat it alike.
+    if(typeof url==="string"&&url.startsWith("extfw:")){
+      const pc=await paxxPeer(id, url.slice(6), stream=>{
+        const cur=CAM_RTC.get(id);
+        if(cur!==entry) return;
+        cur.stream=stream; cur.state="connected";
+        if(cur.video) cur.video.srcObject=stream;
+        camRtcUp(id);
+      }, p=>{ entry.pc=p; });
+      if(!pc||CAM_RTC.get(id)!==entry){ camRtcCleanupEntry(entry); return null; }
+      pc.oniceconnectionstatechange=()=>{
+        if(["failed","disconnected","closed"].includes(pc.iceConnectionState)) camRtcDropped(id, pc);
+      };
+      return entry;
+    }
     const pc=new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"}]});
     entry.pc=pc;
     // Recv-only: the device advertises a=sendonly and there is nothing to
@@ -930,12 +1019,10 @@ async function openCamRtc(id, url, video){
       cur.stream=e.streams[0];
       cur.state="connected";
       if(cur.video) cur.video.srcObject=e.streams[0];
+      camRtcUp(id);
     };
     pc.oniceconnectionstatechange=()=>{
-      if(["failed","disconnected","closed"].includes(pc.iceConnectionState)){
-        const cur=CAM_RTC.get(id);
-        if(cur&&cur.pc===pc){ cur.state="closed"; camRtcCleanupEntry(cur); CAM_RTC.delete(id); }
-      }
+      if(["failed","disconnected","closed"].includes(pc.iceConnectionState)) camRtcDropped(id, pc);
     };
     const offer=await pc.createOffer();
     await pc.setLocalDescription(offer);
@@ -1086,7 +1173,11 @@ function mountCamRtc(slot, id, url){
   video.className="cam-shot cam-rtc";
   video.autoplay=true; video.playsInline=true; video.muted=true;
   video.dataset.camrtc=String(id);
-  const entry=CAM_RTC.get(id);
+  // A session that is already up for this printer (its card was redrawn) is
+  // taken over by the new element: the picture carries on without a new
+  // connection. One for another address is not this tile's.
+  let entry=CAM_RTC.get(id);
+  if(entry&&entry.url!==url){ closeCamRtc(id); entry=null; }
   if(entry){ entry.video=video; if(entry.stream) video.srcObject=entry.stream; }
   slot.replaceWith(video);
   if(!camRtcContextSupported()){
@@ -1106,6 +1197,7 @@ function camRtcObserver(){
     for(const e of entries){
       const el=e.target, id=parseInt(el.dataset.camrtc,10), url=el.dataset.camrtcurl;
       if(e.isIntersecting){
+        camRtcTileShown(el);
         if(el.dataset.camrtcfailed==="1") continue; // already reported — no retry loop
         openCamRtc(id,url,el).catch(()=>{
           el.dataset.camrtcfailed="1";
@@ -1114,11 +1206,75 @@ function camRtcObserver(){
           CAM_RTC_OBSERVER.unobserve(el);
         });
       }else{
-        closeCamRtc(id);
+        camRtcTileHidden(el);
+        if(!el.isConnected) CAM_RTC_OBSERVER.unobserve(el);
       }
     }
   },{root:null,rootMargin:"200px",threshold:0.01});
   return CAM_RTC_OBSERVER;
+}
+// A tile reported as no longer on screen. An element that has left the page
+// because its card was redrawn is reported the same way, and by then the
+// session belongs to the card's new element: closing it here made the picture
+// go dark at every redraw of the card, sometimes until the next scroll (owner,
+// 2026-11-29, the Creality SPARKX i7). Only the element that holds the session
+// closes it.
+//
+// A tile that scrolls off screen keeps its connection for a short while
+// (CAM_RTC_HIDE_GRACE_MS): scrolling back within it shows the picture at once.
+// Closing the moment it left made every scroll back start black and then
+// reconnect (owner, 2026-11-29). When the wait runs out and the tile is still
+// away, its last frame is kept as the video's poster, so it comes back
+// showing that frame instead of black while it reconnects. The cost is that
+// a tile scrolled away stays connected for those seconds.
+const CAM_RTC_HIDE=new Map(); // printer id -> { el, timer }
+let CAM_RTC_HIDE_GRACE_MS=20000;
+function camRtcKeepLastFrame(video){
+  try{
+    if(!video||!video.videoWidth||!video.videoHeight) return;
+    const w=Math.min(640, video.videoWidth), h=Math.round(w*video.videoHeight/video.videoWidth);
+    const canvas=document.createElement("canvas");
+    canvas.width=w; canvas.height=h;
+    canvas.getContext("2d").drawImage(video,0,0,w,h);
+    video.poster=canvas.toDataURL("image/jpeg",0.7);
+  }catch{ /* no last frame: the tile is black until it reconnects, as before */ }
+}
+function camRtcTileShown(el){
+  const id=parseInt(el.dataset.camrtc,10), h=CAM_RTC_HIDE.get(id);
+  if(h){ clearTimeout(h.timer); CAM_RTC_HIDE.delete(id); }
+}
+function camRtcTileHidden(el){
+  const id=parseInt(el.dataset.camrtc,10), entry=CAM_RTC.get(id);
+  if(entry ? entry.video!==el : !el.isConnected) return;
+  // Gone from the page while still holding the session: nothing will come back to it.
+  if(!el.isConnected){ closeCamRtc(id); return; }
+  if(CAM_RTC_HIDE.has(id)) return;                          // already waiting
+  const h={ el, timer:null };
+  h.timer=setTimeout(()=>{
+    if(CAM_RTC_HIDE.get(id)!==h) return;
+    CAM_RTC_HIDE.delete(id);
+    const cur=CAM_RTC.get(id);
+    if(cur && cur.video!==el) return;                       // the session moved to another element meanwhile
+    if(el.isConnected && camRtcTileOnScreen(el)) return;    // back on screen
+    camRtcKeepLastFrame(el);
+    closeCamRtc(id);
+  }, CAM_RTC_HIDE_GRACE_MS);
+  CAM_RTC_HIDE.set(id, h);
+}
+// After a card was redrawn: the printer's live picture stays when the new
+// card's tile took it over, and is closed otherwise.
+// A session whose video is not a tile (no data-camrtc) belongs to the camera
+// button's dialog and is left alone: a redraw used to close it too, and a
+// card is always redrawn once a few seconds after the page loads (its queued
+// file arrives with the first poll), which is why the camera button's first
+// press answered "Live view is still connecting" (measured 2026-11-29: the
+// session was closed 0.3 s into the wait for its first picture).
+function camRtcAfterRedraw(id, el){
+  const live=CAM_RTC.get(id);
+  if(!live) return;
+  const v=live.video;
+  if(v && v.dataset && v.dataset.camrtc===undefined) return;      // the dialog's own
+  if(!(v && el.contains(v))) closeCamRtc(id);
 }
 function observeCamRtc(video,id,url){
   video.dataset.camrtcurl=url;
@@ -1405,6 +1561,8 @@ function applyUiRefresh(on){
   if(typeof FLEET!=="undefined" && FLEET.length) renderFleet();
 }
 function syncUiRefreshSwitch(){ if($("setUiRefresh")) $("setUiRefresh").checked=uiRefresh(); }
+// The paxx12 box of the View tab saves itself too (this browser only).
+document.addEventListener("change",e=>{ if(e.target&&["setPaxxCamera","setCamView","setPaxxWhich"].includes(e.target.id)) savePaxxCard(); });
 
 // UI-REFRESH Part 4: printer cards in Error. Only a printer whose state is
 // "error" (and not shown offline) is marked: a static red outline always, and
@@ -7587,7 +7745,10 @@ function reconcileFleetCards(camFleet, wrap, camRefreshMs, dragEnabled, incremen
         // Step the cursor off this node BEFORE detaching it: insertBefore()
         // against a reference node that is no longer a child throws.
         if(cursor===cached.el) cursor=cursor.nextSibling;
-        cached.el.remove(); closeCamRtc(p.id); closeCamStream(p.id);
+        // The live WebRTC picture is NOT closed here: the new card's tile
+        // takes it over (mountCamRtc), and it is closed below only when the
+        // new card has no tile for it.
+        cached.el.remove(); closeCamStream(p.id);
       }
       CARD_CACHE.set(p.id, { sig, el });
     }
@@ -7600,11 +7761,17 @@ function reconcileFleetCards(camFleet, wrap, camRefreshMs, dragEnabled, incremen
         // Three transports, one slot. A relayed stream (SnapCon connects to the
         // camera itself) and a WebRTC camera both get a live <video>; everything
         // else keeps the existing JPEG path untouched.
+        // A live-only camera's own address, or, with "Live video where
+        // supported" chosen (Settings > View), the Extended Firmware's.
+        const rtcUrl=(p.capabilities?.cameraWebrtc && !p.capabilities?.cameraSnapshot && p.cameraWebrtcUrl) ? p.cameraWebrtcUrl : camViewLiveUrl(p);
         if(p.capabilities?.cameraStream) mountCamStream(slot, p.id);
-        else if(p.capabilities?.cameraWebrtc && !p.capabilities?.cameraSnapshot && p.cameraWebrtcUrl) mountCamRtc(slot, p.id, p.cameraWebrtcUrl);
+        else if(rtcUrl) mountCamRtc(slot, p.id, rtcUrl);
         else mountCamShot(slot, p.id, camRefreshMs, CAM_STAGGER);
       }
     }
+    // A redrawn card: a live picture its new tile did not take over (another
+    // view, the printer went offline, the camera choice changed) ends here.
+    if(rebuilt && cached) camRtcAfterRedraw(p.id, el);
     if(uiRefresh()) syncErrorSweep(el, p);   // UI-REFRESH Part 4: the Error outline and sweep
     // insertBefore(el, null) is appendChild(el), so a new card at the end
     // of the fleet still lands correctly.
@@ -9723,6 +9890,162 @@ async function ejectFile(printerId){
 
 // ---- Camera snapshot ----
 let SNAP_PRINTER=null;
+// ---- paxx12 firmware: live video from the camera button ----
+// Stock U1 firmware gives still pictures; paxx12 firmware also serves live
+// video, one WebRTC service per camera (the fleet row's
+// customFirmware.liveCameras: "case", "usb"). Settings > View has a box for
+// it, shown only when such a printer is in the fleet, and kept in this
+// browser: live video needs a browser that reaches the printer directly, so
+// it is each browser's own choice. Snapshot is the default. Only the camera
+// button's dialog uses it; Camera view keeps its still pictures (it redraws
+// on a timer, and a video per tile would cost too much).
+const PAXX_CAM_MODES=["snapshot","live"], PAXX_CAM_WHICH=["case","usb","both"];
+// The "Cameras" box of Settings > View is for every printer with live video
+// (hasLiveVideo): the Extended Firmware U1, which also has snapshots, and a
+// printer whose camera is live video only (a Creality SPARKX i7). The camera
+// button's choice is "snapcon-camera-button"; the key of the first, paxx12-only
+// box ("snapcon-paxx-camera") still counts where the new one is not set.
+function paxxCamPrefs(){
+  let mode="snapshot", which="case";
+  try{
+    const m=localStorage.getItem("snapcon-camera-button"), old=localStorage.getItem("snapcon-paxx-camera"), w=localStorage.getItem("snapcon-paxx-camera-which");
+    if(PAXX_CAM_MODES.includes(m)) mode=m; else if(PAXX_CAM_MODES.includes(old)) mode=old;
+    if(PAXX_CAM_WHICH.includes(w)) which=w;
+  }catch{}
+  return { mode, which };
+}
+// Camera view: snapshots (the default), or live video for printers that can
+// do both. A live-only printer's tile is live either way.
+function camViewLive(){
+  try{ return localStorage.getItem("snapcon-camera-view")==="live"; }catch{ return false; }
+}
+function hasLiveVideo(p){
+  if(!p) return false;
+  const c=p.capabilities||{};
+  if(c.cameraWebrtc&&!c.cameraSnapshot&&p.cameraWebrtcUrl) return true;
+  const fw=p.customFirmware;
+  return !!(fw&&fw.name==="paxx12"&&Array.isArray(fw.liveCameras)&&fw.liveCameras.length);
+}
+// What Camera view mounts as a live tile for a printer that also has
+// snapshots: "extfw:<camera>" (openCamRtc knows the form), or null for the
+// snapshot. One tile shows one camera: the chosen one, the case camera for
+// "Both".
+function camViewLiveUrl(p){
+  if(!camViewLive()) return null;
+  const cams=paxxLiveCameras(p, { mode:"live", which:paxxCamPrefs().which });
+  return cams?"extfw:"+cams[0]:null;
+}
+// The cameras to show live for this printer, or null for the snapshot: only
+// on paxx12 firmware, and only cameras the printer listed. "Both" with one
+// camera connected shows that one; a chosen camera that is not there leaves
+// the snapshot.
+function paxxLiveCameras(p, prefs){
+  const fw=p&&p.customFirmware;
+  const have=fw&&fw.name==="paxx12"&&Array.isArray(fw.liveCameras)?fw.liveCameras:[];
+  if(prefs.mode!=="live"||!have.length) return null;
+  const cameras=(prefs.which==="both"?["case","usb"]:[prefs.which]).filter(c=>have.includes(c));
+  return cameras.length?cameras:null;
+}
+function syncPaxxCard(){
+  const card=$("paxxCard"); if(!card) return;
+  card.style.display=FLEET.some(hasLiveVideo)?"":"none";
+  const prefs=paxxCamPrefs(), viewLive=camViewLive();
+  $("setPaxxCamera").value=prefs.mode;
+  $("setCamView").value=viewLive?"live":"snapshots";
+  $("setPaxxWhich").value=prefs.which;
+  // Which camera only matters to the Extended Firmware, and only where live
+  // video is chosen somewhere.
+  const extfw=FLEET.some(p=>p.customFirmware&&p.customFirmware.name==="paxx12");
+  const off=!extfw||(prefs.mode!=="live"&&!viewLive);
+  $("setPaxxWhich").disabled=off;
+  $("setPaxxWhich").title=off?t("settings.view.extfw_which_disabled_title"):"";
+}
+function savePaxxCard(){
+  const viewBefore=camViewLive(), whichBefore=paxxCamPrefs().which;
+  try{
+    localStorage.setItem("snapcon-camera-button",$("setPaxxCamera").value);
+    localStorage.setItem("snapcon-camera-view",$("setCamView").value);
+    localStorage.setItem("snapcon-paxx-camera-which",$("setPaxxWhich").value);
+  }catch{}
+  syncPaxxCard();
+  // Camera view's tiles are drawn again when what they show changed.
+  if(camViewLive()!==viewBefore||paxxCamPrefs().which!==whichBefore){ CARD_CACHE.clear(); closeAllCamRtc(); renderFleet(); }
+}
+// The dialog's own live connections; closed with the dialog.
+const PAXX_RTC=new Set();
+function closePaxxLive(){ for(const pc of PAXX_RTC){ try{ pc.close(); }catch{} } PAXX_RTC.clear(); }
+async function paxxSignal(printerId, camera, message){
+  const r=await postJSON("/api/camera-live",{ printer:printerId, camera, message });
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok||d.error) throw new Error(d.error||("HTTP "+r.status));
+  return d;
+}
+// The printer makes the offer; this side answers once its own addresses are
+// gathered (no address is sent afterwards, so no third message is needed).
+// No outside address server: printer and browser are on one network.
+// onPeer(pc) is called as soon as the connection object exists, so the caller
+// can keep it (and close it) while the answer is still on its way.
+async function paxxPeer(printerId, camera, onStream, onPeer){
+  const offer=await paxxSignal(printerId, camera, { type:"request" });
+  const pc=new RTCPeerConnection();
+  if(onPeer) onPeer(pc);
+  pc.ondatachannel=e=>{ if(e.channel.label==="keepalive") e.channel.onmessage=()=>{ try{ e.channel.send("pong"); }catch{} }; };
+  pc.addTransceiver("video",{ direction:"recvonly" });
+  pc.ontrack=e=>{ if(e.streams[0]) onStream(e.streams[0]); };
+  await pc.setRemoteDescription({ type:"offer", sdp:offer.sdp });
+  await pc.setLocalDescription(await pc.createAnswer());
+  await camRtcGatheringComplete(pc);
+  if(pc.signalingState==="closed") return null;      // closed meanwhile
+  await paxxSignal(printerId, camera, { type:"answer", id:offer.id, sdp:pc.localDescription.sdp });
+  return pc;
+}
+async function openPaxxLive(printerId, camera, video){
+  let mine=null;
+  const pc=await paxxPeer(printerId, camera, stream=>{ if(mine&&PAXX_RTC.has(mine)) video.srcObject=stream; }, p=>{ mine=p; PAXX_RTC.add(p); });
+  return pc&&PAXX_RTC.has(pc)?pc:null;
+}
+// The camera button on a printer whose camera is live video only, with "Live
+// video" chosen: the dialog shows the video instead of one frame taken from
+// it. true when it connected.
+async function loadRtcLive(printerId, url){
+  const wrap=$("snapwrap");
+  const had=CAM_RTC.get(printerId);
+  const video=document.createElement("video");
+  video.autoplay=true; video.playsInline=true; video.muted=true;
+  video.style.cssText="max-width:100%;max-height:65vh;border-radius:8px;display:block;margin:0 auto";
+  wrap.innerHTML=""; wrap.appendChild(video);
+  try{
+    if(had&&had.stream){ video.srcObject=had.stream; }   // Camera view's own picture, shared
+    else await openCamRtc(printerId, url, video);
+    SNAP_RTC_OWNED=had?null:printerId;
+    $("snapts").textContent=t("fleet.camera.live");
+    return true;
+  }catch(e){ return false; }
+}
+// Shows the chosen cameras live in the dialog. true when at least one
+// connected; false leaves the dialog to the snapshot.
+async function loadPaxxLive(printerId, cameras){
+  const wrap=$("snapwrap");
+  closePaxxLive();
+  wrap.innerHTML="";
+  const results=await Promise.all(cameras.map(async cam=>{
+    const box=document.createElement("div");
+    box.className="paxx-live";
+    const label=document.createElement("div");
+    label.className="settings-help"; label.textContent=t(cam==="usb"?"fleet.camera.paxx_cam_usb":"fleet.camera.paxx_cam_case");
+    const video=document.createElement("video");
+    video.autoplay=true; video.playsInline=true; video.muted=true;
+    video.style.cssText="max-width:100%;max-height:"+(cameras.length>1?"32":"65")+"vh;border-radius:8px;display:block;margin:0 auto";
+    if(cameras.length>1) box.appendChild(label);
+    box.appendChild(video); wrap.appendChild(box);
+    try{ return !!(await openPaxxLive(printerId, cam, video)); }
+    catch(e){ box.remove(); return false; }
+  }));
+  if(SNAP_PRINTER!==printerId){ closePaxxLive(); return true; }   // another printer's dialog by now
+  if(results.some(Boolean)){ $("snapts").textContent=t("fleet.camera.live"); return true; }
+  closePaxxLive();
+  return false;
+}
 function openSnapshot(printerId){
   const p=FLEET.find(f=>f.id===printerId);
   if(!p) return;
@@ -9738,6 +10061,7 @@ function closeSnapshot(){
   // Only a session this modal opened — a Camera View tile's session keeps
   // running behind the modal.
   if(SNAP_RTC_OWNED!=null){ closeCamRtc(SNAP_RTC_OWNED); SNAP_RTC_OWNED=null; }
+  closePaxxLive();
   // The modal's own relayed session, if it opened one. A Camera View tile's
   // session is keyed by printer id and keeps running behind the modal.
   closeCamStream("snap");
@@ -9751,20 +10075,48 @@ function closeSnapshot(){
 // ever work while Camera View happened to be open, which is where the
 // "still connecting" message came from.
 let SNAP_RTC_OWNED=null; // printer id whose session this modal opened
+// How long the camera button waits for a first picture from a live camera.
+let CAM_RTC_FRAME_WAIT_MS=8000;
+// Resolves once the video has really shown a frame. A <video> that is not in
+// the page, or is not playing, reports the picture's size and still has no
+// decoded frame: drawing it gives a black picture (measured 2026-11-28 on a
+// Creality SPARKX i7: brightness 0 in every try; in the page, playing, after
+// its first presented frame: a real picture).
+async function camRtcFirstFrame(video, ms){
+  const deadline=Date.now()+ms;
+  const left=()=>Math.max(0,deadline-Date.now());
+  const wait=n=>new Promise(r=>setTimeout(r,n));
+  // The stream arrives a moment after the connection is made.
+  while(!video.srcObject&&left()>0) await wait(50);
+  if(!video.srcObject) throw new Error(t("fleet.modal.snapshot.webrtc_not_ready"));
+  try{ await Promise.race([video.play(), wait(left())]); }catch{}   // muted: allowed without a click
+  if(typeof video.requestVideoFrameCallback==="function"){
+    const shown=await Promise.race([new Promise(r=>video.requestVideoFrameCallback(()=>r(true))), wait(left()).then(()=>false)]);
+    if(!shown) throw new Error(t("fleet.modal.snapshot.webrtc_not_ready"));
+  } else {
+    // No frame callback in this browser: playing time that moves means frames.
+    while(!(video.videoWidth&&video.currentTime>0)&&left()>0) await wait(100);
+  }
+  if(!video.videoWidth) throw new Error(t("fleet.modal.snapshot.webrtc_not_ready"));
+}
 async function camRtcFrameSource(printerId,url){
   const live=CAM_RTC.get(printerId);
   if(live&&live.video&&live.video.videoWidth) return live.video; // Camera View's, left alone
   if(!url) throw new Error(t("fleet.camera.no_feed"));
   const video=document.createElement("video");
   video.autoplay=true; video.playsInline=true; video.muted=true;
-  await openCamRtc(printerId,url,video);
-  SNAP_RTC_OWNED=live?null:printerId; // only ours to close if it wasn't already running
-  // A frame has to actually arrive before the canvas has anything to draw:
-  // the peer connection resolves before the first decoded frame.
-  const deadline=Date.now()+8000;
-  while(!video.videoWidth&&Date.now()<deadline) await new Promise(r=>setTimeout(r,150));
-  if(!video.videoWidth) throw new Error(t("fleet.modal.snapshot.webrtc_not_ready"));
-  return video;
+  // In the page and playing, out of sight (not display:none, which does not
+  // play either). The caller removes it once the picture is taken.
+  video.dataset.camGrab="1";
+  video.setAttribute("aria-hidden","true");
+  video.style.cssText="position:fixed;left:-9999px;top:0;width:160px;height:90px;pointer-events:none";
+  document.body.appendChild(video);
+  try{
+    await openCamRtc(printerId,url,video);
+    SNAP_RTC_OWNED=live?null:printerId; // only ours to close if it wasn't already running
+    await camRtcFirstFrame(video, CAM_RTC_FRAME_WAIT_MS);
+    return video;
+  }catch(e){ video.remove(); throw e; }
 }
 // Captures the frame currently showing in a live WebRTC tile. A MediaStream
 // has no origin, so unlike a cross-origin <img> it does not taint the canvas
@@ -9780,6 +10132,31 @@ async function captureCamRtcFrame(video){
   });
 }
 async function loadSnapshot(){
+  if(SNAP_PRINTER===null) return;
+  // paxx12 firmware with "Live video" chosen (Settings > View): the dialog
+  // shows the live picture. When it cannot connect, the still picture below
+  // is shown instead, and the dialog says so.
+  const printer=FLEET.find(f=>f.id===SNAP_PRINTER), prefs=paxxCamPrefs();
+  // A live-only camera (Creality SPARKX i7): the video itself, when chosen.
+  if(prefs.mode==="live"&&printer&&printer.capabilities?.cameraWebrtc&&!printer.capabilities?.cameraSnapshot&&printer.cameraWebrtcUrl&&camRtcContextSupported()){
+    const printerId=SNAP_PRINTER;
+    if(await loadRtcLive(printerId, printer.cameraWebrtcUrl)) return;
+    if(SNAP_PRINTER!==printerId) return;
+    return loadSnapshotStill();
+  }
+  const liveCams=window.RTCPeerConnection?paxxLiveCameras(printer, prefs):null;
+  if(liveCams){
+    const printerId=SNAP_PRINTER;
+    if(await loadPaxxLive(printerId, liveCams)) return;
+    if(SNAP_PRINTER!==printerId) return;
+    await loadSnapshotStill();
+    const ts=$("snapts"); ts.textContent=(ts.textContent?ts.textContent+" · ":"")+t("fleet.camera.paxx_live_failed");
+    return;
+  }
+  closePaxxLive();
+  return loadSnapshotStill();
+}
+async function loadSnapshotStill(){
   if(SNAP_PRINTER===null) return;
   const wrap=$("snapwrap");
   wrap.innerHTML='<span style="color:var(--ink-dim)">'+esc(t("fleet.modal.snapshot.loading"))+'</span>';
@@ -9809,7 +10186,9 @@ async function loadSnapshot(){
     try{
       if(!camRtcContextSupported()) throw new Error(t("fleet.camera.lan_only"));
       const video=await camRtcFrameSource(SNAP_PRINTER,rtcPrinter.cameraWebrtcUrl);
-      const blob=await captureCamRtcFrame(video);
+      let blob;
+      try{ blob=await captureCamRtcFrame(video); }
+      finally{ if(video.dataset&&video.dataset.camGrab) video.remove(); }
       const img=new Image();
       img.style.cssText='max-width:100%;max-height:65vh;border-radius:8px;display:block;margin:0 auto';
       img.onload=()=>{ wrap.innerHTML=''; wrap.appendChild(img); $("snapts").textContent=t("fleet.modal.snapshot.captured_at",{time:new Date().toLocaleTimeString()}); };
@@ -11153,6 +11532,19 @@ $("raEnabled").addEventListener("change",async function(){
   }
   await raSetEnabled(wantOn);
 });
+$("raRequireOsStore").addEventListener("change",async function(){
+  const want=this.checked, st=$("raStatus");
+  try{
+    const r=await postJSON("/api/remote-access/token-storage",{requireOsCredentialStore:want});
+    const d=await r.json();
+    if(!r.ok||d.error) throw new Error(d.error||("HTTP "+r.status));
+    st.className="pstatus ok"; st.textContent="";
+  }catch(e){
+    this.checked=!want;
+    st.className="pstatus err"; st.textContent=t("settings.remote_access.require_os_store_failed",{error:e.message});
+  }
+  finally{ this.blur(); loadRemoteAccessStatus(); }
+});
 $("raGoToUsersBtn").addEventListener("click",()=>showSetTab("users"));
 $("raManageUsersBtn").addEventListener("click",()=>showSetTab("users"));
 $("raRemoveBtn").addEventListener("click",removeRemoteAccess);
@@ -11861,8 +12253,13 @@ function updateFirmwareRowCells(el,r){
   const distinct=new Set(mcus.map(m=>m.version||"—"));
   const mismatch=r.uniformMcuVersions&&distinct.size>1;
   el.title=[mcus.map(m=>m.name+": "+(m.version||"—")).join("\n"), r.os||""].filter(Boolean).join("\n");
+  // A printer that reports a custom firmware build says so on its row: an
+  // update would replace it, and the server leaves it alone unless the
+  // "Also update printers running custom firmware" switch is on.
+  const customFw=fleet&&fleet.customFirmware&&fleet.customFirmware.version?fleet.customFirmware:null;
   el.querySelector(".fwcard-name").innerHTML=esc(r.name)+
-    (mismatch?` <span class="fwwarn" title="${esc(t("settings.firmware.row_mcu_mismatch"))}">⚠</span>`:"");
+    (mismatch?` <span class="fwwarn" title="${esc(t("settings.firmware.row_mcu_mismatch"))}">⚠</span>`:"")+
+    (customFw?` <span class="fwcustom" title="${esc(customFw.version)}">${esc(t("settings.firmware.custom_tag"))}</span>`:"");
 
   const ver=el.querySelector(".fwver");
   if(r.skipped&&!firmwareDeployActive(r.id)){
@@ -12206,6 +12603,9 @@ function clearFirmwareSelection(){
 // server applies to an absent field. For verification that is the difference
 // between a check and no check, so the fallback has to be the safe one.
 const firmwareSkipCurrentEnabled = () => { const el=$("fwSkipCurrent"); return el ? !!el.checked : true; };
+// Off unless switched on for this update: never stored, so it is off again
+// the next time the page is opened.
+const firmwareIncludeCustomEnabled = () => { const el=$("fwIncludeCustom"); return el ? !!el.checked : false; };
 const firmwareVerifyEnabled      = () => { const el=$("fwVerify");      return el ? !!el.checked : true; };
 
 // The button names the scope of what it will do, and says why when it can't.
@@ -12371,6 +12771,7 @@ async function startFirmwareDeploy(printers){
   const r=await postJSON("/api/firmware-deploy",{
     printers:refs, path:SELECTED_FIRMWARE.path,
     skipCurrent: firmwareSkipCurrentEnabled(),
+    includeCustomFirmware: firmwareIncludeCustomEnabled(),
     verify: firmwareVerifyEnabled() });
   const d=await r.json();
   if(!r.ok||d.error) throw new Error(d.error||("HTTP "+r.status));
@@ -12664,6 +13065,7 @@ function showSetTab(name){
   if($("globalSaveRow")) $("globalSaveRow").style.display=(SETTINGS_TAB_TRACKERS[name]||name==="remote"||name==="logs"||name==="queue"||name==="firmware"||name==="library")?"none":"";
   // Library locations change status on their own (a share goes offline); poll
   // only while the tab is visible, like Remote Access below.
+  if(name==="prefs") syncPaxxCard();
   if(name==="library"){ loadLibrarySettings(); if(!LIB_POLL_TIMER) LIB_POLL_TIMER=setInterval(()=>loadLibrarySettings(true), 5000); }
   else if(LIB_POLL_TIMER){ clearInterval(LIB_POLL_TIMER); LIB_POLL_TIMER=null; }
   // Remote Access has its own live status poller — only run it while its tab
@@ -12920,6 +13322,15 @@ function renderRemoteAccess(s, users){
   $("raSwitchDesc").textContent = gateOk
     ? t("settings.remote_access.enable_desc")
     : t("settings.remote_access.enable_desc_gated");
+
+  // Where the token may be kept: changed only while Remote Access is off
+  // (the server refuses otherwise), so the switch is locked and says why.
+  const req=$("raRequireOsStore");
+  const lockStore=!gateOk || !!s.enabled;
+  req.disabled=lockStore;
+  $("raRequireOsStoreRow").classList.toggle("disabled", lockStore);
+  req.title=(gateOk && s.enabled) ? t("settings.remote_access.require_os_store_locked") : "";
+  if(document.activeElement!==req) req.checked=!!s.requireOsCredentialStore;
 
   $("raGateSection").style.display = gateOk ? "none" : "";
   $("raOffSection").style.display = (gateOk && !on) ? "" : "none";

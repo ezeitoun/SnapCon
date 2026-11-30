@@ -12,11 +12,11 @@ const path = require("path");
 const net = require("net");
 const http = require("http");
 const { spawn } = require("child_process");
+const { startOwnServer } = require("./helpers/ownServer");
 
 const ROOT = path.join(__dirname, "..");
 const NOT_LINKED = /^(config\.json.*|users\.json|data|gcode|notify-token\.json|.*-data|locales|\.git|dist|queued-files\.json)$/;
 const skip = process.platform === "win32" ? "symlinks need privileges on Windows" : (process.getuid && process.getuid() === 0 ? "root ignores folder permissions" : false);
-const freePort = () => new Promise(r => { const s = net.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
 const call = (port, method, url, body) => new Promise((resolve, reject) => {
   const data = body === undefined ? null : JSON.stringify(body);
   const req = http.request({ host: "127.0.0.1", port, path: url, method, timeout: 5000, headers: data ? { "content-type": "application/json", "content-length": Buffer.byteLength(data) } : {} },
@@ -25,14 +25,16 @@ const call = (port, method, url, body) => new Promise((resolve, reject) => {
   req.end(data || undefined);
 });
 async function boot(t, dataFiles) {
-  const port = await freePort();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "snapcon-qfail-"));
   for (const e of fs.readdirSync(ROOT)) if (!NOT_LINKED.test(e)) fs.symlinkSync(path.join(ROOT, e), path.join(dir, e));
-  fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ port, printers: [{ id: "p_sample0001", name: "Sim A", connector: "dummy-simulator" }] }));
   const data = path.join(dir, "data");
   fs.mkdirSync(data);
   for (const [n, c] of Object.entries(dataFiles)) fs.writeFileSync(path.join(data, n), c);
-  const child = spawn(process.execPath, ["--preserve-symlinks", "--preserve-symlinks-main", path.join(dir, "server.js")], { cwd: os.tmpdir(), stdio: "ignore" });
+  // Its own server, on a port that is really its own (helpers/ownServer.js).
+  const { port, child } = await startOwnServer(port => {
+    fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ port, printers: [{ id: "p_sample0001", name: "Sim A", connector: "dummy-simulator" }] }));
+    return spawn(process.execPath, ["--preserve-symlinks", "--preserve-symlinks-main", path.join(dir, "server.js")], { cwd: os.tmpdir(), stdio: ["ignore", "pipe", "ignore"] });
+  });
   t.after(async () => { child.kill("SIGKILL"); await new Promise(r => child.once("exit", r)); try { fs.chmodSync(data, 0o755); } catch {} fs.rmSync(dir, { recursive: true, force: true }); });
   let up = null;
   for (let i = 0; i < 100 && !up; i++) { try { up = await call(port, "GET", "/api/queue-store/status"); } catch { await new Promise(r => setTimeout(r, 200)); } }

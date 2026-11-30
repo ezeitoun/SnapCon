@@ -197,6 +197,105 @@ async function probe(p) {
 }
 exports.probe = probe;
 
+// ---- which firmware this printer runs: stock, or a custom build ----
+// For the fleet row's `customFirmware` (the card's tag). getFirmwareIdentity()
+// is called while a fleet answer is being put together, so it never waits: it
+// answers from what was last read and, when that is missing or old, starts
+// one read of Moonraker's printer/info in the background. Read again every
+// ten minutes (a printer can be reflashed); a printer that does not answer
+// keeps its last answer and is tried again a minute later; a printer moved to
+// another address is asked at once. Nothing is ever guessed: until a printer
+// has answered there is no answer (null), and null means "not known to be
+// custom", which draws no tag.
+const { customFirmware } = require("./firmwareImage");
+function firmwareIdentityFor({ now = Date.now, read, freshMs = 10 * 60 * 1000, retryMs = 60 * 1000 }) {
+  const known = new Map();   // printer id -> { url, version, askedAt, okAt, pending }
+  return function getFirmwareIdentity(p) {
+    const key = p.id;
+    let e = known.get(key);
+    if (!e || e.url !== p.url) { e = { url: p.url, version: null, askedAt: 0, okAt: 0, pending: false }; known.set(key, e); }
+    const t = now();
+    const due = e.okAt && e.okAt >= e.askedAt ? t - e.okAt > freshMs : t - e.askedAt > retryMs;
+    if (!e.pending && (!e.askedAt || due)) {
+      e.pending = true; e.askedAt = t;
+      // read() answers the version text, or { version, cameras }.
+      Promise.resolve().then(() => read(p)).then(v => {
+        if (known.get(key) !== e) return;
+        const o = v && typeof v === "object" ? v : { version: v };
+        e.version = typeof o.version === "string" ? o.version : null;
+        e.cameras = Array.isArray(o.cameras) ? o.cameras.filter(c => typeof c === "string") : [];
+        e.okAt = now();
+      }, () => {}).then(() => { e.pending = false; });
+    }
+    const custom = customFirmware(e.version);
+    return custom && e.cameras && e.cameras.length ? { ...custom, liveCameras: e.cameras.slice() } : custom;
+  };
+}
+// ---- live video on custom firmware (paxx12) ----
+// Read from a real printer (2026-11-29): paxx12 firmware serves one WebRTC
+// service per camera and lists it in Moonraker's webcams: the case camera at
+// /webcam/webrtc, a USB camera at /webcam2/webrtc, service
+// "webrtc-camerastreamer". Stock firmware lists no webcam. A browser cannot
+// call the service from SnapCon's page (the printer answers no cross-site
+// request, and refuses the preflight), so the two messages that set a
+// connection up pass through here; the video itself goes from the printer to
+// the browser.
+const LIVE_CAMERA_PATHS = { case: "/webcam/webrtc", usb: "/webcam2/webrtc" };
+function liveCamerasFrom(webcams) {
+  if (!Array.isArray(webcams)) return [];
+  return Object.keys(LIVE_CAMERA_PATHS).filter(key => webcams.some(w => w && typeof w === "object" && w.enabled !== false
+    && w.service === "webrtc-camerastreamer" && w.stream_url === LIVE_CAMERA_PATHS[key]));
+}
+// The message for the printer, rebuilt from the only things a browser may ask
+// for: a new connection, or its answer to the printer's offer. Nothing a
+// browser sends is passed on as it came.
+function liveCameraMessage(msg) {
+  if (!msg || typeof msg !== "object") return null;
+  if (msg.type === "request") return { type: "request", keepAlive: true, iceServers: [] };
+  if (msg.type === "answer") {
+    if (typeof msg.id !== "string" || !/^[\w.:-]{1,80}$/.test(msg.id)) return null;
+    if (typeof msg.sdp !== "string" || !msg.sdp || msg.sdp.length > 20000) return null;
+    return { type: "answer", id: msg.id, sdp: msg.sdp };
+  }
+  return null;
+}
+function liveCameraSignalWith(fetchTimeout) {
+  return async function liveCameraSignal(p, camera, msg) {
+    const path = Object.prototype.hasOwnProperty.call(LIVE_CAMERA_PATHS, camera) ? LIVE_CAMERA_PATHS[camera] : null;
+    const body = liveCameraMessage(msg);
+    if (!path || !body) { const e = new Error("not a live camera request"); e.status = 400; e.publicMessage = "That is not a live camera request"; throw e; }
+    const r = await fetchTimeout(http.baseUrl(p) + path, 6000, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (!r.ok) throw new Error("camera HTTP " + r.status);
+    const text = await r.text();
+    if (body.type !== "request") return { ok: true };
+    if (text.length > 40000) throw new Error("camera answer too long");
+    let j; try { j = JSON.parse(text); } catch { throw new Error("camera answer unreadable"); }
+    if (!j || j.type !== "offer" || typeof j.sdp !== "string" || typeof j.id !== "string" || !/^[\w.:-]{1,80}$/.test(j.id)) throw new Error("camera gave no offer");
+    return { type: "offer", id: j.id, sdp: j.sdp };
+  };
+}
+exports.liveCameraSignal = liveCameraSignalWith(http.fetchTimeout);
+exports._liveCamerasFrom = liveCamerasFrom;            // for the tests
+exports._liveCameraMessage = liveCameraMessage;
+exports._liveCameraSignalWith = liveCameraSignalWith;
+
+async function readSoftwareVersion(p) {
+  const { ok, json } = await http.fetchJSONTimeout(http.baseUrl(p) + "/printer/info", 3500);
+  if (!ok) throw new Error("printer/info not answered");
+  const version = (json && json.result && json.result.software_version) || null;
+  // Only a custom build is asked for its cameras; a stock printer has none.
+  let cameras = [];
+  if (customFirmware(version)) {
+    try {
+      const w = await http.fetchJSONTimeout(http.baseUrl(p) + "/server/webcams/list", 3500);
+      if (w.ok) cameras = liveCamerasFrom(w.json && w.json.result && w.json.result.webcams);
+    } catch { /* no list: no live camera is offered */ }
+  }
+  return { version, cameras };
+}
+exports.getFirmwareIdentity = firmwareIdentityFor({ read: readSoftwareVersion });
+exports._firmwareIdentityFor = firmwareIdentityFor;   // for the test
+
 // ---- Print control ----
 exports.uploadFile = http.uploadFile;
 exports.startPrintFile = http.startPrintFile;

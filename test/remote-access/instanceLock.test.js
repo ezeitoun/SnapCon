@@ -15,10 +15,20 @@ test("resolveBeforeStart with no lock file is a no-op (spawn-fresh)", async () =
   assert.equal(result.action, "spawn-fresh");
 });
 
+// The process number of a process that has just ended. These tests used the
+// fixed number 999999 as "never alive"; on a machine that has been up for a
+// long time process numbers pass it, and once a real process had it (seen on
+// the farm, 2026-11-28). A number that has just been given up is not handed
+// out again until the numbering has gone all the way round.
+function deadPid() {
+  const r = require("child_process").spawnSync(process.execPath, ["-e", ""]);
+  assert.equal(r.status, 0);
+  return r.pid;
+}
+
 test("resolveBeforeStart clears a lock recording a dead PID", async () => {
   const dir = tempBaseDir();
-  // A PID essentially guaranteed not to be alive on any real machine.
-  InstanceLock.record(dir, 999999);
+  InstanceLock.record(dir, deadPid());
   const result = await InstanceLock.resolveBeforeStart(dir);
   assert.equal(result.action, "spawn-fresh");
   assert.equal(InstanceLock.readLock(dir), null, "stale lock must be cleared");
@@ -44,9 +54,9 @@ test("record()/readLock()/clear() round-trip", () => {
   assert.equal(InstanceLock.readLock(dir), null);
 });
 
-test("isPidAlive reflects reality for a real vs. a very unlikely PID", () => {
+test("isPidAlive reflects reality for a running process vs. one that has ended", () => {
   assert.equal(InstanceLock.isPidAlive(process.pid), true);
-  assert.equal(InstanceLock.isPidAlive(999999), false);
+  assert.equal(InstanceLock.isPidAlive(deadPid()), false);
 });
 
 test("looksLikeCloudflared is false for an unrelated process (this test's own runtime)", async () => {

@@ -136,7 +136,12 @@ test("the release text is the download paragraph followed by the notes for the t
   assert.equal(count(out, /^### /), count(sec, /^### /), "headings");
   assert.equal(count(out, /^\s*- /), count(sec, /^\s*- /), "list items");
   const starts = /^(#{1,6} |\s*- |\s*\d+[.)] |\s*\||\s*>|\s*```)/;
-  const broken = out.filter((l, i) => i > 0 && l.trim() && out[i - 1].trim() && !starts.test(l) && !/^#{1,6} /.test(out[i - 1]));
+  // Lines inside a code block are meant to follow one another; they are not
+  // a broken paragraph (the 2026.11.2 notes have the first code block).
+  let fenced = false;
+  const inCode = out.map(l => { const fence = /^\s*```/.test(l); const inside = fenced || fence; if (fence) fenced = !fenced; return inside; });
+  assert.equal(fenced, false, "every code block is closed");
+  const broken = out.filter((l, i) => i > 0 && !inCode[i] && l.trim() && out[i - 1].trim() && !starts.test(l) && !/^#{1,6} /.test(out[i - 1]));
   assert.deepEqual(broken, [], "lines still wrapped mid-paragraph");
 });
 
@@ -237,4 +242,15 @@ test("an earlier version's notes stop at the next version, for a tag in the midd
   assert.equal(status, 0);
   assert.match(body, /### Bambu Lab: time remaining and fan speed/);
   assert.doesNotMatch(body, /### New version numbers/, "the next version's notes are not included");
+});
+
+test("every action the workflow uses is on a version that runs on a supported Node", () => {
+  // 2026-11-29: checkout@v4, setup-node@v4, upload-artifact@v4, download-artifact@v4 and
+  // action-gh-release@v2 all ran on Node 20, which GitHub has retired for actions. The versions
+  // below were read from each action's own action.yml that day: all "using: node24", and each
+  // still takes the inputs this workflow passes. A new action, or another version, is added
+  // here on purpose, after the same look.
+  const src = fs.readFileSync(path.join(ROOT, ".github", "workflows", "release.yml"), "utf8");
+  const used = [...new Set([...src.matchAll(/^\s*(?:- )?uses:\s*(\S+)/gm)].map(m => m[1]))].sort();
+  assert.deepEqual(used, ["actions/checkout@v7", "actions/download-artifact@v8", "actions/setup-node@v7", "actions/upload-artifact@v7", "softprops/action-gh-release@v3"]);
 });

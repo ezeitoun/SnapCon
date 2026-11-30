@@ -76,6 +76,9 @@ function harness() {
     buildCardHtml: p => { counts.builds++; return makeEl(p.id, wrap, counts); },
     updateFleetCardLiveValues: () => { counts.liveUpdates++; },
     closeCamRtc: id => { counts.closes.push(id); },
+    // A rebuilt card's camera decision (keep the live picture its new tile took
+    // over, close it otherwise). No tile exists in these tests, so it closes.
+    camRtcAfterRedraw: id => { counts.closes.push(id); },
     uiRefresh: () => false,   // the design refresh preview is off: classic cards
     // A removed card releases every camera transport it might have been using;
     // the relayed one (Bambu) is closed alongside WebRTC.

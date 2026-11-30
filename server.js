@@ -1,9 +1,9 @@
-// server.js — SnapCon  ·  v2026.11.1
+// server.js — SnapCon  ·  v2026.11.2
 // Watches a folder of sliced gcode, shows the toolhead/color map per file,
 // and pushes the chosen file to the chosen printer via Moonraker (server-side,
 // so no browser CORS headaches).
 
-const VERSION = "2026.11.1";
+const VERSION = "2026.11.2";
 
 const express = require("express");
 const fs = require("fs");
@@ -43,7 +43,7 @@ const { createSyncEngine } = require("./sync/SyncEngine");
 const { loadConfigFile, replaceConfigFile, resolveConfigLocation, checkConfigDir, readConfigStrict, isMountPoint } = require("./configLoader");
 const locales = require("./locales");
 const { ensureNotifyToken, timingSafeTokenEqual } = require("./notifyToken");
-const { isPathWithinFolder, resolveWithinFolder } = require("./pathSafety");
+const { isPathWithinFolder, resolveWithinFolder, makeErrorPathScrubber } = require("./pathSafety");
 const fileTrash = require("./fileTrash");
 const { createFleetProbe, keyOf: fleetProbeKeyOf } = require("./fleetProbe");
 const { sendWebhook, redactUrls } = require("./webhookNotify");
@@ -436,6 +436,18 @@ app.use(express.json({ limit: "1mb" }));
 // non-JSON bodies and leaves the stream untouched, so layering this is safe.
 const rawGcodeBody = express.raw({ type: "application/octet-stream", limit: "2gb" });
 app.use(express.static(path.join(ASSET_DIR, "public")));
+// Error texts sent to anyone but an Admin never carry a server folder
+// (pathSafety.js says why). Mounted before the routes; the folders and the
+// person asking are read when the answer is sent. With accounts off everyone
+// is the operator (an implicit Admin) and nothing is changed.
+app.use(makeErrorPathScrubber({
+  roots: () => ({
+    shared: [FOLDER],
+    hidden: [BASE_DIR, ASSET_DIR, os.homedir(), os.tmpdir(),
+      ...[CFG.firmwareFolder, CFG.logsFolder, CFG.cameraFolder].filter(Boolean).map(f => path.resolve(BASE_DIR, String(f)))],
+  }),
+  isAdmin: req => !!req.user && req.user.role === "admin",
+}));
 // Annotates req.user on every /api request; when usersEnabled is false this
 // always resolves to an implicit admin, so every route below behaves exactly
 // as it does today. Individual routes layer requireAuth/requireRegular/
@@ -1191,6 +1203,9 @@ app.post("/api/firmware-deploy", requireAdmin, async (req, res) => {
   const actor = actorFromReq(req);
   const relRaw = String(b.path || "");
   const skipCurrent = b.skipCurrent !== false;   // defaults ON
+  // A printer running custom firmware is left alone unless this is exactly
+  // true: the update would replace its firmware (connectors/firmwareImage.js).
+  const includeCustomFirmware = b.includeCustomFirmware === true;
   // Verification is a MODE, and only an explicit false turns it off — an old
   // or hand-written client that omits the field still gets the check. null
   // means "let the connector choose", which is the CRC-32 check.
@@ -1280,6 +1295,8 @@ app.post("/api/firmware-deploy", requireAdmin, async (req, res) => {
     // and found later costs a quarter-gigabyte and an operator's confidence.
     const incompatible = firmwareCompatReject(image, product);
     if (incompatible) { reject(p, idx, incompatible); continue; }
+    const customWhy = firmwareImage.customFirmwareRefusal(p.name, current, includeCustomFirmware);
+    if (customWhy) { reject(p, idx, customWhy, 409); continue; }
 
     // ---- NO await from here to the claim. ----
     // Two requests naming the same printer can both be parked on the probes
@@ -4176,7 +4193,7 @@ app.get("/api/fleet", requireAuth, async (req, res) => {
     // leaked to a user who can't see it.
     if (!p || !printerVisibleTo(req.user, p)) return res.status(400).json({ error: "Unknown printer" });
     const conn = getConnector(p.connector);
-    return res.json({ id: i, url: p.url, brand: p.brand || "SnapMaker", virtual: isVirtualType(p.connector), tags: p.tags || [], capabilities: getCapabilities(p.connector, p), ...printerFamilyFields(p, conn, getCapabilities(p.connector, p)), transport: conn.getTransport ? conn.getTransport(p) : null, ...webrtcCameraFields(p, conn), colorPalette: conn.colorPalette, filamentMaterials: conn.filamentMaterials, autoLevel: !!p.autoLevel, flowCalibrate: !!p.flowCalibrate, timelapse: !!p.timelapse, forceDefaults: p.forceDefaults !== false, powerDrawW: Number(p.costKwh) > 0 ? Number(p.costKwh) : null, ...(await probeForDisplay(p)), lastSeenAt: lastSeenIso(p) });
+    return res.json({ id: i, url: p.url, brand: p.brand || "SnapMaker", virtual: isVirtualType(p.connector), tags: p.tags || [], capabilities: getCapabilities(p.connector, p), ...printerFamilyFields(p, conn, getCapabilities(p.connector, p)), transport: conn.getTransport ? conn.getTransport(p) : null, customFirmware: firmwareIdentityOf(conn, p), ...webrtcCameraFields(p, conn), colorPalette: conn.colorPalette, filamentMaterials: conn.filamentMaterials, autoLevel: !!p.autoLevel, flowCalibrate: !!p.flowCalibrate, timelapse: !!p.timelapse, forceDefaults: p.forceDefaults !== false, powerDrawW: Number(p.costKwh) > 0 ? Number(p.costKwh) : null, ...(await probeForDisplay(p)), lastSeenAt: lastSeenIso(p) });
   }
   FLEET_PROBE.prune(new Set(PRINTERS.map(fleetProbeKeyOf)));   // forget printers removed from config (§48)
   const out = await Promise.all(PRINTERS.map(async (p, i) => {
@@ -4191,7 +4208,7 @@ app.get("/api/fleet", requireAuth, async (req, res) => {
     // the connector can say (FlashForge's stock API vs Moonraker after a
     // firmware mod). Synchronous and I/O-free by the same contract
     // getCapabilities has; null for every connector that speaks only one.
-    const row = { id: i, url: p.url, brand: p.brand || "SnapMaker", virtual: isVirtualType(p.connector), tags: p.tags || [], capabilities: getCapabilities(p.connector, p), ...printerFamilyFields(p, conn, getCapabilities(p.connector, p)), transport: conn.getTransport ? conn.getTransport(p) : null, ...webrtcCameraFields(p, conn), colorPalette: conn.colorPalette, filamentMaterials: conn.filamentMaterials, autoLevel: !!p.autoLevel, flowCalibrate: !!p.flowCalibrate, timelapse: !!p.timelapse, forceDefaults: p.forceDefaults !== false, powerDrawW: Number(p.costKwh) > 0 ? Number(p.costKwh) : null, ...(await probeForDisplay(p)), lastSeenAt: lastSeenIso(p) };
+    const row = { id: i, url: p.url, brand: p.brand || "SnapMaker", virtual: isVirtualType(p.connector), tags: p.tags || [], capabilities: getCapabilities(p.connector, p), ...printerFamilyFields(p, conn, getCapabilities(p.connector, p)), transport: conn.getTransport ? conn.getTransport(p) : null, customFirmware: firmwareIdentityOf(conn, p), ...webrtcCameraFields(p, conn), colorPalette: conn.colorPalette, filamentMaterials: conn.filamentMaterials, autoLevel: !!p.autoLevel, flowCalibrate: !!p.flowCalibrate, timelapse: !!p.timelapse, forceDefaults: p.forceDefaults !== false, powerDrawW: Number(p.costKwh) > 0 ? Number(p.costKwh) : null, ...(await probeForDisplay(p)), lastSeenAt: lastSeenIso(p) };
     const up = activeUploadFor(p.id);
     if (up) row.upload = up;
     const qf = queuedFile.get(p.id);
@@ -4388,6 +4405,36 @@ registerSnapshotRoutes(app, { requireAuth, getConfig: () => CFG, getPrinters: ()
 // sensitive as a still from it. A viewer that goes away unsubscribes, or the
 // printer would keep streaming to nobody; one that stops reading is dropped by
 // the relay (see `backlog`) rather than buffering video in SnapCon's memory.
+// What a connector knows about a printer's firmware, for the fleet row: a
+// custom build's { version, name, liveCameras? }, or null. Only a real answer
+// counts. The Virtual U1 wraps every U1 function as an asynchronous one, so
+// its getFirmwareIdentity() returns a promise, which is not an answer (it
+// reached the page as {} and drew a tag on a simulated printer, 2026-11-29).
+function firmwareIdentityOf(conn, p) {
+  const v = conn && typeof conn.getFirmwareIdentity === "function" ? conn.getFirmwareIdentity(p) : null;
+  return v && typeof v === "object" && typeof v.version === "string" && v.version ? v : null;
+}
+
+// Live video from a printer's own WebRTC camera service, where its firmware
+// has one (paxx12 on a U1; connectors/snapmaker-u1-klipper.js says why this
+// passes through the server). Only the two messages that set a connection up
+// come this way; the video goes from the printer to the browser. Same access
+// rules as the snapshot and the stream above, and only for a camera the
+// printer itself listed.
+app.post("/api/camera-live", requireAuth, async (req, res) => {
+  const b = req.body || {};
+  const p = PRINTERS[parseInt(b.printer, 10)];
+  if (!p || !printerVisibleTo(req.user, p)) return res.status(400).json({ error: "Unknown printer" });
+  const c = getConnector(p.connector);
+  const id = c.liveCameraSignal ? firmwareIdentityOf(c, p) : null;
+  const camera = String(b.camera || "");
+  if (!id || !Array.isArray(id.liveCameras) || !id.liveCameras.includes(camera)) {
+    return res.status(400).json({ error: p.name + " has no live video for that camera" });
+  }
+  try { res.json(await c.liveCameraSignal(p, camera, b.message)); }
+  catch (e) { res.status(e && e.status === 400 ? 400 : 502).json({ error: (e && e.publicMessage) || "The printer's camera did not answer" }); }
+});
+
 app.get("/api/camera-stream", requireAuth, async (req, res) => {
   const p = PRINTERS[parseInt(req.query.printer, 10)];
   if (!p || !printerVisibleTo(req.user, p)) return res.status(400).json({ error: "Unknown printer" });
@@ -4987,6 +5034,14 @@ app.post("/api/remote-access/restart", requireAdmin, async (req, res) => {
   const r = await remoteAccess.restart();
   if (!r.ok) return res.status(400).json(r);
   auditLog.log({ category: "admin", event: "remote-access-restarted", ...actorFromReq(req) });
+  res.json(r);
+});
+// Where the tunnel token may be kept on a computer without an operating-system
+// secure store. Refused while Remote Access is on (the service decides).
+app.post("/api/remote-access/token-storage", requireAdmin, async (req, res) => {
+  const r = await remoteAccess.setRequireOsCredentialStore(req.body && req.body.requireOsCredentialStore);
+  if (!r.ok) return res.status(400).json(r);
+  auditLog.log({ category: "admin", event: "remote-access-token-storage-changed", ...actorFromReq(req), detail: { requireOsCredentialStore: r.requireOsCredentialStore } });
   res.json(r);
 });
 app.get("/api/remote-access/log", requireAdmin, (req, res) => res.json({ lines: remoteAccess.getLog() }));

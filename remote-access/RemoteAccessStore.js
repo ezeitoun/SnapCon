@@ -21,7 +21,15 @@ const DEFAULTS = {
   createdAt: null,
   lastConnectedAt: null,
   installationId: null,
+  // No longer read (2026-11-29). It was a hand-edited opt-in to the file
+  // store, with no switch in the page; requireOsCredentialStore replaces it.
+  // Kept so files that carry it load unchanged.
   allowInsecureFallback: false,
+  // false (default): a computer without an operating-system secure store
+  // (a Linux server without a desktop, a Docker container) keeps the tunnel
+  // token in SecureCredentialStore's file store. true: Remote Access refuses
+  // to start there. A computer that has a secure store uses it either way.
+  requireOsCredentialStore: false,
   registrationSessionId: null,
   registerUrl: null,
   registrationExpiresAt: null

@@ -194,7 +194,11 @@ test("notification images still degrade to text-only, with no WebRTC involvement
 test("a WebRTC-only printer renders a live tile instead of requesting /api/snapshot", () => {
   const mount = appSrc.match(/if\(rebuilt && VIEW_MODE==='camera'[\s\S]*?\n    \}/)[0];
   assert.match(mount, /p\.capabilities\?\.cameraWebrtc && !p\.capabilities\?\.cameraSnapshot && p\.cameraWebrtcUrl/);
-  assert.match(mount, /mountCamRtc\(slot, p\.id, p\.cameraWebrtcUrl\)/);
+  // The address is chosen one line above the call since 2026-11-29: the
+  // live-only camera's own, or the Extended Firmware's when Camera view is
+  // set to live video (test/camerasViewBox.test.js).
+  assert.match(mount, /\? p\.cameraWebrtcUrl : camViewLiveUrl\(p\);/);
+  assert.match(mount, /else if\(rtcUrl\) mountCamRtc\(slot, p\.id, rtcUrl\)/);
   assert.match(mount, /else mountCamShot\(slot, p\.id, camRefreshMs, CAM_STAGGER\)/); // unchanged for everyone else
 });
 
@@ -217,14 +221,22 @@ test("opening a session is idempotent, so re-renders cannot stack peer connectio
 });
 
 test("every teardown path closes the session", () => {
-  assert.match(appSrc, /if\(e\.isIntersecting\)[\s\S]*?\}else\{\s*\n\s*closeCamRtc\(id\);/); // leaves viewport
+  // Leaves the viewport: through camRtcTileHidden(), which closes the session
+  // of the element that holds it (2026-11-29: an element that left the page
+  // because its card was redrawn no longer closes its successor's session).
+  assert.match(appSrc, /if\(e\.isIntersecting\)[\s\S]*?\}else\{\s*\n\s*camRtcTileHidden\(el\);/);
+  assert.match(appSrc.match(/function camRtcTileHidden\([\s\S]*?\n\}/)[0], /closeCamRtc\(id\);/);
   assert.match(appSrc, /if\(VIEW_MODE!=='camera'\) closeAllCamRtc\(\);/);                    // leaves Camera View
   // The rebuild branch gained a cursor guard between the brace and the
   // teardown (reconcileFleetCards' position-aware insertion has to step the
   // cursor off a node before detaching it), so this matches the pair inside
   // the block rather than one exact line. Same behavior asserted: a rebuilt
   // card removes its old node and closes that printer's session.
-  assert.match(appSrc, /if\(cached\)\{[\s\S]*?cached\.el\.remove\(\); closeCamRtc\(p\.id\);/);   // card rebuilt
+  // A rebuilt card: its live picture passes to the new card's tile and is
+  // closed only when the new card has none (it used to be closed every time,
+  // which made the tile go dark at every redraw).
+  assert.match(appSrc, /if\(rebuilt && cached\) camRtcAfterRedraw\(p\.id, el\);/);
+  assert.match(appSrc.match(/function camRtcAfterRedraw\([\s\S]*?\n\}/)[0], /closeCamRtc\(id\);/);
   assert.match(appSrc, /if\(!seen\.has\(id\)\)\{ closeCamRtc\(id\);/);                        // deleted / offline / filtered
   assert.match(appSrc, /CARD_CACHE\.clear\(\); closeAllCamRtc\(\);/);                         // full rebuild
   assert.match(appSrc, /if\(document\.hidden\)\{ closeAllCamRtc\(\); return; \}/);            // tab hidden
@@ -434,7 +446,9 @@ test("the snapshot modal works from any view, not only while Camera View streams
   assert.ok(src.includes("if(live&&live.video&&live.video.videoWidth) return live.video;")); // reuse, never re-negotiate
   assert.ok(src.includes("await openCamRtc(printerId,url,video);"));
   assert.ok(src.includes("SNAP_RTC_OWNED=live?null:printerId;"));                            // ownership recorded
-  assert.ok(src.includes("while(!video.videoWidth&&Date.now()<deadline)"));                  // wait for a real frame
+  // Wait for a real frame: the picture's size alone was not one (a black
+  // still, 2026-11-28; test/cameraStillFromLive.test.js).
+  assert.ok(src.includes("await camRtcFirstFrame(video, CAM_RTC_FRAME_WAIT_MS);"));
 });
 
 test("closing the modal closes only a session the modal itself opened", () => {

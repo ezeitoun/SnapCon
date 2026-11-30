@@ -81,6 +81,16 @@ function checkEntry(f, folder, allowed) {
 // checked — same inode, device, size and ns times). No trash folder or
 // manifest.
 const MODES = new Set(["trash", "permanent"]);
+// What a failed delete says when the system refused it. By error code only.
+const NOT_ALLOWED = new Set(["EACCES", "EPERM", "EROFS"]);
+const BUSY = new Set(["EBUSY", "ETXTBSY"]);
+function failureText(err) {
+  const code = err && typeof err.code === "string" && /^[A-Z0-9_]{2,24}$/.test(err.code) ? err.code : null;
+  if (NOT_ALLOWED.has(code)) return "Not deleted: SnapCon is not allowed to change this file or its folder";
+  if (BUSY.has(code)) return "Not deleted: the file is in use by another program";
+  return "Not deleted: the G-code folder reported an error" + (code ? ` (${code})` : "");
+}
+
 async function deleteFiles({ io, folder, files, mode = "trash", inUse = () => null, reserve = () => {}, release = () => {}, allowed = null, actor = null, now = Date.now(), rand = randHex }) {
   if (!MODES.has(mode)) throw new Error("unknown delete mode " + mode);
   const permanent = mode === "permanent";
@@ -167,7 +177,11 @@ async function deleteFiles({ io, folder, files, mode = "trash", inUse = () => nu
         continue;
       }
       if (err && NO_SPACE.has(err.code)) { results.push({ ...base, ok: false, code: "no_space", error: "Not deleted: the G-code folder's disk is full" }); continue; }
-      results.push({ ...base, ok: false, code: "error", error: (err && err.message) || String(err) });
+      // Never the system's own message: it names the server's full paths
+      // ("EACCES: permission denied, rename '/…' -> '/…'"), and this text
+      // goes to whoever asked for the delete. The message is logged instead.
+      console.warn(`[files] delete of ${e.rel} failed: ${(err && err.message) || String(err)}`);
+      results.push({ ...base, ok: false, code: "error", error: failureText(err) });
     }
   }
 

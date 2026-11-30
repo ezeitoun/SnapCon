@@ -171,7 +171,18 @@ function createRemoteAccessService({ baseDir, getConfig, getUsers, port, apiClie
 
   async function loadSecureStore() {
     const persisted = Store.load(baseDir);
-    return getSecureCredentialStoreFn(baseDir, { allowInsecureFallback: !!persisted.allowInsecureFallback });
+    return getSecureCredentialStoreFn(baseDir, { allowInsecureFallback: !persisted.requireOsCredentialStore });
+  }
+
+  // The Admin's choice of where the tunnel token may be kept (see
+  // RemoteAccessStore's requireOsCredentialStore). Changed only while Remote
+  // Access is off: with it on, a token may already sit in the store this
+  // would rule out, and the running tunnel would fail at its next start.
+  async function setRequireOsCredentialStore(value) {
+    if (typeof value !== "boolean") return { ok: false, error: "requireOsCredentialStore must be true or false", code: "bad_value" };
+    if (Store.load(baseDir).enabled) return { ok: false, error: "Turn Remote Access off before changing where its token is kept", code: "remote_access_on" };
+    Store.save(baseDir, { requireOsCredentialStore: value });
+    return { ok: true, requireOsCredentialStore: value };
   }
 
   function isRegistrationSessionExpired(persisted) {
@@ -624,7 +635,8 @@ function createRemoteAccessService({ baseDir, getConfig, getUsers, port, apiClie
       // own error is the relevant one to show.
       lastError: lastError || cfmStatus.lastError,
       restartCount: cfmStatus.restartCount,
-      usingInsecureFallback
+      usingInsecureFallback,
+      requireOsCredentialStore: !!persisted.requireOsCredentialStore
       // NEVER includes the token or private key, in any form.
     };
   }
@@ -656,6 +668,7 @@ function createRemoteAccessService({ baseDir, getConfig, getUsers, port, apiClie
     removeRemoteAccess: serialize(removeRemoteAccess),
     restart: serialize(restart),
     startupInit: serialize(startupInit),
+    setRequireOsCredentialStore: serialize(setRequireOsCredentialStore),
     getStatus,
     getLog,
     // exported for tests only

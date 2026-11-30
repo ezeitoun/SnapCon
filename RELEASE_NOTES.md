@@ -1011,6 +1011,7 @@ Docker image and the downloads; every installation also shows it at `/THIRD_PART
 - Starting a Bambu plate other than plate 1 has not yet been tested on physical hardware (see above).
 
 
+
 2026.11.1
 
 Fixes and new additions to 2026.11.0. Nothing changes in how printers are driven or in the queue, and
@@ -1060,3 +1061,101 @@ These apply only when the preview is on (Settings → View).
 - **Removed: the Awareness theme.** The preview now has Day and Night, like the classic design. A
   browser or account that had Awareness chosen follows the computer's light or dark setting until a
   theme is picked again.
+
+
+2026.11.2
+
+Fixes and new additions to 2026.11.1. Nothing changes in the queue or in your settings and data.
+
+### New additions
+- **Live video from printer cameras.** Settings → View has a new **Cameras** box, shown when at least
+  one printer has live video: a Snapmaker U1 on the Snapmaker U1 Extended Firmware (paxx12), or a
+  Creality SPARKX i7. Each browser chooses for itself:
+  - **Camera button shows:** Snapshot (the default) or Live video.
+  - **Camera view shows:** Snapshots (the default) or Live video where supported. Live video opens one
+    video connection for each printer on screen; on a large print farm this can slow the browser down.
+  - **Extended Firmware camera:** Case (original), USB or Both.
+
+  Live video goes from the printer straight to your browser, so it needs a browser that can reach the
+  printer directly. When it cannot connect, the snapshot is shown.
+  In Camera view a live tile connects only while it is on screen, stays connected for 20 seconds
+  after it is scrolled away, and reconnects by itself when its connection drops. A tile that was away
+  longer shows its last picture, or a dark tile for a moment, until it is connected again.
+- **Firmware tab: custom firmware is recognised and protected.** A U1 that reports a custom firmware
+  build is marked "Custom firmware" on its row. A firmware update leaves it alone and says why, unless
+  you switch on **Also update printers running custom firmware** for that update. Before, an update
+  would have replaced the custom firmware with the stock one whenever that printer was selected.
+- **Remote Access now works on a Linux server and in Docker.** Such a computer usually has no
+  operating-system secure store, and Remote Access refused to start there ("No OS-native secure
+  credential storage available"). It now keeps the tunnel token in an encrypted file in SnapCon's
+  folder instead, and says so with a warning on Settings → Remote Access. A computer that has a secure
+  store (Windows, macOS, a Linux desktop) uses it exactly as before. See "Remote Access on Linux"
+  below, including how to insist on the secure store.
+
+### Fixes
+- The camera button showed a black picture for a camera that is live video only (Creality SPARKX i7).
+  It now waits for a real frame, and says so if none arrives.
+- A delete that fails no longer shows the server's folder path in its message. Error messages shown to
+  anyone who is not an Admin no longer contain server folders.
+- Design refresh preview: with a wide system font, a printer's four actions stay on one row on the
+  narrowest card.
+
+### For people who build SnapCon themselves
+- The release workflow's actions moved to versions that run on a supported Node (they ran on Node 20).
+
+### Remote Access on Linux: where the tunnel token is kept
+Remote Access keeps one secret, the tunnel token. Settings → Remote Access has a new switch, **Require
+the operating system's secure store**, which can be changed while Remote Access is off.
+
+**Switch off (the default).** SnapCon uses the operating system's secure store when there is one. When
+there is none, it keeps the token in an encrypted file under `remote-access-data/secure/` in SnapCon's
+folder. The key lies beside it, so the file protects the token only from people who cannot read
+SnapCon's folder. Nothing to set up: switch Remote Access on. In Docker, keep `remote-access-data` on a
+volume, or the token is lost with the container.
+
+**Switch on.** SnapCon uses the secure store only, and Remote Access refuses to start without one. On
+a Linux desktop the store is normally there already. On a server without a desktop, set it up first
+(Debian and Ubuntu shown; run as the user SnapCon runs as, not in Docker):
+
+1. Install the store and its tool:
+   `sudo apt install libsecret-tools gnome-keyring dbus-user-session`
+2. Choose a password for the keyring and save it in a file only you can read. The keyring has to be
+   unlocked at every start, and on a server nobody is there to type it:
+   `(umask 077; printf '%s' 'a-long-password-of-your-own' > ~/.config/snapcon-keyring-pass)`
+3. Create `~/.config/systemd/user/snapcon-keyring.service`:
+   ```
+   [Unit]
+   Description=Keyring for SnapCon Remote Access
+
+   [Service]
+   Type=dbus
+   BusName=org.freedesktop.secrets
+   StandardInput=file:%h/.config/snapcon-keyring-pass
+   ExecStart=/usr/bin/gnome-keyring-daemon --foreground --unlock --components=secrets
+
+   [Install]
+   WantedBy=default.target
+   ```
+4. Start it now and at every boot, also when you are not logged in:
+   `systemctl --user daemon-reload && systemctl --user enable --now snapcon-keyring.service`
+   `sudo loginctl enable-linger "$USER"`
+5. Check it: `printf test | secret-tool store --label=test service snapcon-check account check`, then
+   `secret-tool lookup service snapcon-check account check` must print `test`. Remove it again with
+   `secret-tool clear service snapcon-check account check`.
+6. If SnapCon runs as a systemd user service, add `After=snapcon-keyring.service` and
+   `Wants=snapcon-keyring.service` to its `[Unit]` section, so the keyring is up first.
+7. In SnapCon: with Remote Access off, switch on **Require the operating system's secure store**, then
+   switch Remote Access on.
+
+Good to know:
+- The keyring's password sits in a file, so this is stronger than the default mainly against someone
+  who gets a copy of SnapCon's folder alone (a backup, for example), not against someone who can read
+  your whole home folder.
+- A token already saved in the file is not moved into the secure store. If Remote Access was set up
+  before you did the steps above, use **Remove Remote Access** and set it up again.
+- A SnapCon folder copied from another computer brings its address but not a token that computer's
+  secure store was holding. Remote Access then reports that the stored token is missing: use **Remove
+  Remote Access** and switch it on again.
+- Tested: the daemon command of step 3, `secret-tool`, and SnapCon's own store code against it, in an
+  Ubuntu 24.04 container, including a second start. The service file itself and steps 4 and 6 were
+  not run under systemd.

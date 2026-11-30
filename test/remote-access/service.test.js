@@ -752,3 +752,53 @@ test("H-2: a corrupted stored Ed25519 key during registration completion sets st
   }
   assert.equal(unhandled.length, 0, "the corrupted key must never surface as an unhandled promise rejection");
 });
+
+// ── Where the tunnel token may be kept (owner, 2026-11-29) ───────────────────
+// A Linux server without a desktop, and a Docker container, have no operating
+// system secure store, and Remote Access refused to start there. The file
+// store is now used on such a computer unless an Admin turns on "require the
+// operating system's secure store". A computer that has a secure store uses
+// it either way (SecureCredentialStore.resolveStore tries it first).
+function recordingSecureStoreFn(calls) {
+  const inner = fakeSecureCredentialStoreFn();
+  return (dir, opts) => { calls.push(opts); return inner(dir, opts); };
+}
+
+test("token storage: by default the file store is allowed, whatever the old allowInsecureFallback value says", async () => {
+  const dir = tempBaseDir(), calls = [];
+  assert.equal(Store.DEFAULTS.requireOsCredentialStore, false);
+  Store.save(dir, { enabled: true, hubId: "hub_1", allowInsecureFallback: false });
+  const svc = makeService(dir, { getSecureCredentialStoreFn: recordingSecureStoreFn(calls) });
+  await svc.startupInit();
+  assert.deepEqual(calls, [{ allowInsecureFallback: true }]);
+  assert.equal(svc.getStatus().requireOsCredentialStore, false);
+  await svc.disable();
+});
+
+test("token storage: with the requirement on, the file store is refused; the choice is saved and reported", async () => {
+  const dir = tempBaseDir(), calls = [];
+  const svc = makeService(dir, { getSecureCredentialStoreFn: recordingSecureStoreFn(calls) });
+  assert.deepEqual(await svc.setRequireOsCredentialStore(true), { ok: true, requireOsCredentialStore: true });
+  assert.equal(Store.load(dir).requireOsCredentialStore, true);
+  assert.equal(svc.getStatus().requireOsCredentialStore, true);
+  Store.save(dir, { enabled: true, hubId: "hub_1" });
+  await svc.startupInit();
+  assert.deepEqual(calls, [{ allowInsecureFallback: false }]);
+  await svc.disable();
+  assert.deepEqual(await svc.setRequireOsCredentialStore(false), { ok: true, requireOsCredentialStore: false });
+  assert.equal(Store.load(dir).requireOsCredentialStore, false);
+});
+
+test("token storage: only true or false is accepted, and not while Remote Access is on", async () => {
+  const dir = tempBaseDir();
+  const svc = makeService(dir);
+  for (const bad of ["true", 1, null, undefined, {}]) {
+    const r = await svc.setRequireOsCredentialStore(bad);
+    assert.equal(r.ok, false); assert.equal(r.code, "bad_value");
+  }
+  assert.equal(Store.load(dir).requireOsCredentialStore, false);
+  Store.save(dir, { enabled: true });
+  const r = await svc.setRequireOsCredentialStore(true);
+  assert.equal(r.ok, false); assert.equal(r.code, "remote_access_on");
+  assert.equal(Store.load(dir).requireOsCredentialStore, false, "nothing saved");
+});
