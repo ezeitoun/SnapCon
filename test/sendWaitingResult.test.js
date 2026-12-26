@@ -45,7 +45,9 @@ function harness(reply, { lang = "en", status = 200 } = {}) {
   };
   vm.createContext(ctx);
   vm.runInContext("var PUSHES=0;", ctx);
-  for (const name of ["setRowUI", "sendSummaryText"]) vm.runInContext(extractFn(name), ctx);
+  // pickerMap and headMappingApplies: how pushTo reads the card's toolhead choice
+  // (none here: mapping is off in this world).
+  for (const name of ["setRowUI", "sendSummaryText", "headMappingApplies", "pickerMap"]) vm.runInContext(extractFn(name), ctx);
   vm.runInContext(extractFn("pushTo", "async function "), ctx);
   const row = () => ({ statusEl: { className: "", textContent: "" }, fillEl: { className: "", style: { width: "" } } });
   h.push = async () => { const r = row(); const result = await ctx.pushTo("pr1", false, r); return { result, row: r }; };

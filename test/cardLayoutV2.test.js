@@ -22,7 +22,7 @@ const line = start => { const at = appSrc.indexOf(start); assert.ok(at >= 0, sta
 // ---- Est. done ----
 
 const tz = vm.createContext({ Date, Number, Math, String });
-vm.runInContext(["etaText", "remainingSeconds", "fmtRemaining", "fmtDuration"].map(extractFn).join("\n"), tz);
+vm.runInContext(["etaText", "remainingSeconds", "rowRemainingSeconds", "fmtRowRemaining", "fmtDuration"].map(extractFn).join("\n"), tz);
 const eta = (sec, now, state) => vm.runInContext("etaText", tz)(sec, now, state);
 const at = (d, h, m) => new Date(2026, 9, d, h, m, 0).getTime();   // local time, like the card
 
@@ -40,8 +40,11 @@ test("Est. done: a dash while paused, and when the remaining time is unknown", (
   assert.equal(eta(NaN, at(7, 12, 0), "printing"), "—");
 });
 
-test("fmtRemaining() is unchanged now that the remaining seconds are a shared helper", () => {
-  const f = (e, p) => vm.runInContext("fmtRemaining", tz)(e, p);
+test("the worked-out time left is unchanged now that the remaining seconds are a shared helper", () => {
+  // Since 2026-12-25 a row is read as a whole (fmtRowRemaining), so that a
+  // printer's own figure can be used where it reports one
+  // (test/printerTimeLeft.test.js); without one, the same values as ever.
+  const f = (e, p) => vm.runInContext("fmtRowRemaining", tz)({ elapsed: e, progress: p });
   assert.equal(f(3600, 0.5), "1h 00m");
   assert.equal(f(600, 0.25), "30m 00s");
   assert.equal(f(0, 0.5), "—");
@@ -54,7 +57,8 @@ test("fmtRemaining() is unchanged now that the remaining seconds are a shared he
 
 function switchWorld(setting, url, view) {
   const ctx = vm.createContext({ CARD_LAYOUT: setting, VIEW_MODE: view });
-  vm.runInContext(`const CARD_LAYOUT_URL = ${JSON.stringify(url)};\n` + extractFn("cardLayoutV2"), ctx);
+  // cardLayoutV2 is one line: take that line, not everything up to the next "}" at a line's start.
+  vm.runInContext(`const CARD_LAYOUT_URL = ${JSON.stringify(url)};\n` + line("function cardLayoutV2("), ctx);
   return vm.runInContext("cardLayoutV2", ctx)();
 }
 
@@ -91,7 +95,7 @@ function v2World(p) {
     thumbImgHtml: (p, stem, cls) => `<img class="${cls}">`,
     fmtFinishedTime: ts => ts ? "15:30" : "—",
   });
-  vm.runInContext(["buildCardStatsV2", "layerDisplay", "cardV2FilamentText", "cardV2EndText", "etaText", "remainingSeconds", "fmtRemaining", "fmtDuration"].map(extractFn).join("\n"), ctx);
+  vm.runInContext(["buildCardStatsV2", "layerDisplay", "cardV2FilamentText", "cardV2EndText", "etaText", "remainingSeconds", "rowRemainingSeconds", "fmtRowRemaining", "fmtDuration"].map(extractFn).join("\n"), ctx);
   return vm.runInContext("buildCardStatsV2", ctx)(p);
 }
 const PRINTING = { id: 3, online: true, state: "printing", progress: 0.42, elapsed: 3600, filename: "Bracket.gcode",
@@ -187,7 +191,7 @@ function applyWorld() {
   let renders = 0;
   const select = { value: null };
   const ctx = vm.createContext({ $: id => (id === "setCardLayout" ? select : null), renderFleet: () => { renders++; }, FLEET: [{}], VIEW_MODE: "regular" });
-  vm.runInContext(line("let CARD_LAYOUT = ") + "\nconst CARD_LAYOUT_URL = null;\n" + extractFn("cardLayoutV2") + "\n" + extractFn("applyCardLayout") +
+  vm.runInContext(line("let CARD_LAYOUT = ") + "\nconst CARD_LAYOUT_URL = null;\n" + line("function cardLayoutV2(") + "\n" + extractFn("applyCardLayout") +
     "\nthis.state = () => CARD_LAYOUT;", ctx);
   return { ctx, select, renders: () => renders, apply: v => vm.runInContext("applyCardLayout", ctx)(v), v2: () => vm.runInContext("cardLayoutV2", ctx)(), state: () => ctx.state() };
 }

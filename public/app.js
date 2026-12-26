@@ -12,7 +12,7 @@ function lookupKlipperError(code, msg){
   return{code, title:entry?entry.t:(code||t("fleet.error_panel.unknown_error_title")), description:(entry&&entry.d)||msg||code||'', url:entry?entry.u:''};
 }
 const $ = id => document.getElementById(id);
-const VERSION = "2026.11.2";
+const VERSION = "2026.12.0";
 // A session that expired mid-use (idle timeout, or an Admin deleted the
 // account) shows the login overlay again on the next call rather than
 // leaving the UI silently broken.
@@ -551,6 +551,16 @@ function uploadFailureReason(code, message, d){
   if(code==="UPLOAD_UNCONFIRMED") return t("fleet.upload.reason_"+(UPLOAD_UNCONFIRMED_REASONS[d&&d.errorReason]||"unconfirmed_lost"),{s});
   const key=UPLOAD_FAILURE_REASONS[code] || (/socket hang up/i.test(message||"") ? "lost_connection" : null);
   const timed=key==="connect_timeout" || key==="stalled";
+  // A file the printer refused: what the printer said goes with it ("Printer
+  // is busy" from a FlashForge holding a cancelled job), since that is what
+  // tells the operator what to do. Not where it said nothing ("Upload failed"
+  // is flashforge-utils' stand-in for an empty answer). The printer's words:
+  // cut at 160 characters here, escaped where they are shown.
+  const said=key==="rejected" ? String(message||"").trim() : "";
+  if(said && !/^upload failed$/i.test(said)){
+    const txt=t("fleet.upload.reason_rejected_because",{reason:said.length>160 ? said.slice(0,160)+"…" : said});
+    return d&&d.printerPrompt ? txt+". "+t("fleet.upload.ff_prompt") : txt;
+  }
   const txt=key ? t("fleet.upload.reason_"+key, timed ? {s} : undefined) : (message || t("fleet.upload.reason_unknown"));
   return d&&d.printerPrompt ? txt+". "+t("fleet.upload.ff_prompt") : txt;
 }
@@ -725,6 +735,25 @@ function preheatAttrs(p){
 }
 const WIFI_OFF_ICON=`<svg class="offline-info-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 2l20 20"/><path d="M8.5 16.5a5 5 0 0 1 7 0"/><path d="M2 8.82a15 15 0 0 1 4.17-2.65"/><path d="M10.66 5c4.01-.36 8.14.9 11.34 3.76"/><path d="M16.85 11.25a10 10 0 0 1 2.22 1.68"/><path d="M5 13a10 10 0 0 1 5.24-2.76"/><path d="M12 20h.01"/></svg>`;
 
+// A printer's own word for its state, made fit to show in a badge: null when
+// it gave none (or SnapCon's placeholder "unknown"), else { text, full? }.
+// The word is the printer's, so nothing of it is trusted: only its letters and
+// digits are kept (of any alphabet), everything else becomes a space, and the
+// places that insert a badge's words escape them as well. "calibrate_doing"
+// reads "Calibrate doing". It is the printer's own language, not translated.
+// Longer than STATUS_WORD_MAX characters it is cut at a word and ends in "…";
+// `full` is then the whole word, for the badge's tooltip.
+const STATUS_WORD_MAX=24;
+function printerStatusWord(state){
+  const clean=(typeof state==="string"?state:"").replace(/[^\p{L}\p{N}]+/gu," ").trim().toLowerCase();
+  if(!clean||clean==="unknown") return null;
+  const chars=[...(clean.charAt(0).toUpperCase()+clean.slice(1))];
+  if(chars.length<=STATUS_WORD_MAX) return { text:chars.join("") };
+  let cut=chars.slice(0,STATUS_WORD_MAX).join("");
+  // Mid-word: back to the last whole word, unless that leaves next to nothing.
+  if(chars[STATUS_WORD_MAX]!==" "&&cut.lastIndexOf(" ")>=8) cut=cut.slice(0,cut.lastIndexOf(" "));
+  return { text:cut.trimEnd()+"…", full:chars.slice(0,80).join("") };
+}
 function statusColorText(p){
   const override=STATUS_OVERRIDE.get(String(p.id));
   if(override) return override;
@@ -746,6 +775,19 @@ function statusColorText(p){
   if(p.state==="paused") return { statusColor:"var(--paused)", statusTxt:t("printer_status.paused") };
   if(p.state==="error") return { statusColor:"var(--bad)", statusTxt:t("printer_status.error") };
   if(p.state==="maintenance") return { statusColor:"var(--violet-soft)", statusTxt:t("printer_status.maintenance") };
+  // A state with no badge of its own: the printer's own word for it
+  // (printerStatusWord), in the colour of a machine doing something. This
+  // used to fall through to "Idle" below, so a FlashForge receiving a file
+  // ("downloading"), opening a .3mf ("unzipping"), on its filament screen
+  // ("loading") or "busy" read Idle, on a printer the server itself does not
+  // send a queued job to (DISPATCH_IDLE_STATES in server.js is an allowlist
+  // too). Before Loaded on purpose: a card that says Loaded invites Print on
+  // a printer that is doing something else.
+  if(p.state!=="standby"&&p.state!=="idle"&&p.state!=="complete"&&p.state!=="cancelled"){
+    const w=printerStatusWord(p.state);
+    if(!w) return { statusColor:"var(--busy)", statusTxt:t("printer_status.unknown") };
+    return w.full ? { statusColor:"var(--busy)", statusTxt:w.text, statusTitle:w.full } : { statusColor:"var(--busy)", statusTxt:w.text };
+  }
   // A file sitting on the printer ready to print is more useful to see at a
   // glance than "Idle"/"Complete"/"Cancelled" — takes priority over those
   // (but not over Printing/Paused/Error/Maintenance, which are more urgent).
@@ -1543,26 +1585,67 @@ const CARD_LAYOUT_URL = (()=>{ try{ const v=new URLSearchParams(location.search)
 // Whether a card is built with the v2 block: Full view only. Compact, Camera
 // and List always get the classic markup.
 function cardLayoutV2(){ return (CARD_LAYOUT_URL||CARD_LAYOUT)==="v2" && VIEW_MODE==='regular'; }
-// UI-REFRESH: the design refresh preview (docs/ui-refresh-changes.md). One
-// helper gates every refresh behavior, the way cardLayoutV2() gates the v2
-// card. The class is set on <html> by index.html's first-paint script from
-// localStorage "snapcon-ui" (this browser only) or ?ui=refresh|classic (this
-// page load only), so reading it here always agrees with what was painted.
+// UI-REFRESH: what was the "design refresh" preview is the regular design
+// since 2026.12.0 (docs/ui-refresh-changes.md, "Status"): index.html puts the
+// class on <html> itself and nothing switches it off, so this is always true.
+// The classic branches it still guards are no longer reached; removing them,
+// and merging refresh.css into style.css, is a task of its own.
 function uiRefresh(){ return document.documentElement.classList.contains("ui-refresh"); }
-// The Settings > View switch: applies at once and is remembered in this
-// browser. A ?ui= override is for this page load only and is never saved,
-// but flipping the switch is a choice: it is saved and applied even then.
-function applyUiRefresh(on){
-  try{ localStorage.setItem("snapcon-ui", on ? "refresh" : "classic"); }catch{}
-  if(on===uiRefresh()) return;
-  document.documentElement.classList.toggle("ui-refresh", on);
-  if($("themeBtn")) syncThemeButton();
-  // Card markup may differ between the designs: rebuild, as a layout change does.
-  if(typeof FLEET!=="undefined" && FLEET.length) renderFleet();
-}
-function syncUiRefreshSwitch(){ if($("setUiRefresh")) $("setUiRefresh").checked=uiRefresh(); }
 // The paxx12 box of the View tab saves itself too (this browser only).
 document.addEventListener("change",e=>{ if(e.target&&["setPaxxCamera","setCamView","setPaxxWhich"].includes(e.target.id)) savePaxxCard(); });
+// The Phones box of the View tab: how scrolling the printers behaves on a
+// phone. Kept in this browser (it is about the device in the hand) and put on
+// <html> as data-phone-scroll for style.css, which acts on it at phone widths
+// only: "printer" a scroll comes to rest on a printer (default), "step" one
+// printer for each swipe, "free" ordinary scrolling.
+const PHONE_SCROLL=["printer","step","free"];
+function phoneScrollPref(){
+  let v=null;
+  try{ v=localStorage.getItem("snapcon-phone-scroll"); }catch{}
+  return PHONE_SCROLL.includes(v)?v:"printer";
+}
+function applyPhoneScroll(){
+  document.documentElement.setAttribute("data-phone-scroll", phoneScrollPref());
+}
+// The view this phone opens with, when it chose one ("" = the general
+// "Default view to launch"). Print Farm is not offered on a phone.
+const PHONE_VIEWS=["regular","compact","camera","list"];
+function phoneViewPref(){
+  let v=null;
+  try{ v=localStorage.getItem("snapcon-phone-view"); }catch{}
+  return PHONE_VIEWS.includes(v)?v:"";
+}
+function isPhoneWidth(){
+  return !!(window.matchMedia&&window.matchMedia("(max-width:720px)").matches);
+}
+// The view to open with: on a phone-width screen this phone's own choice,
+// otherwise (and without one) the saved general default, passed on untouched.
+function launchViewFor(saved){
+  return (isPhoneWidth()&&phoneViewPref())||saved;
+}
+function syncPhoneCard(){
+  if($("setPhoneScroll")) $("setPhoneScroll").value=phoneScrollPref();
+  if($("setPhoneView")) $("setPhoneView").value=phoneViewPref();
+}
+function savePhoneCard(){
+  try{
+    localStorage.setItem("snapcon-phone-scroll",$("setPhoneScroll").value);
+    localStorage.setItem("snapcon-phone-view",$("setPhoneView").value);
+  }catch{}
+  applyPhoneScroll();
+  syncPhoneCard();
+}
+// A phone is known by its screen's shorter side, so it is one whichever way
+// it is held; a narrow window on a desktop is not (the page's phone layout
+// goes by width, this only decides where the Phones box is offered).
+function markPhoneDevice(){
+  const sc=window.screen||{};
+  const short=Math.min(sc.width||9999, sc.height||9999);
+  document.documentElement.classList.toggle("phone-device", short<=720);
+}
+markPhoneDevice();
+applyPhoneScroll();
+document.addEventListener("change",e=>{ if(e.target&&["setPhoneScroll","setPhoneView"].includes(e.target.id)) savePhoneCard(); });
 
 // UI-REFRESH Part 4: printer cards in Error. Only a printer whose state is
 // "error" (and not shown offline) is marked: a static red outline always, and
@@ -3210,6 +3293,16 @@ function wireUI(){
     closeQuickPrintModal();
   });
   $("qpPrint").addEventListener("click", doQuickPrint);
+  // The dialog's toolhead picker: one listener on its place, since its rows
+  // are drawn again after each pick.
+  $("qpPicker").addEventListener("click", e=>{
+    const sq=e.target.closest(".hs-sq");
+    if(sq&&!sq.disabled) quickPrintPick(sq.dataset.card, sq.dataset.pi, sq.dataset.hi);
+  });
+  $("qpPicker").addEventListener("change", e=>{
+    const hp=e.target.closest("select.hp-select");
+    if(hp&&String(hp.dataset.card)===String(QP_PRINTER)) headSelectChanged(hp);
+  });
   // Single-button toggle, same convention as #gear: click opens the
   // dashboard, clicking it again while open closes it — there's no separate
   // close/X button now that this is a full-page view, not a modal.
@@ -3240,9 +3333,6 @@ function wireUI(){
     }
   });
   syncThemeButton();
-  // UI-REFRESH: the preview switch saves itself (not part of the View tab's Save row).
-  syncUiRefreshSwitch();
-  if($("setUiRefresh")) $("setUiRefresh").addEventListener("change", e=>applyUiRefresh(e.target.checked));
   // No stored choice yet — the page opened on whatever prefers-color-scheme
   // said at load (see the inline <head> script). Keep following the OS
   // setting live until the user makes an explicit pick via the button
@@ -3837,7 +3927,7 @@ function matchesFleetQuery(p, q){
   const set=parseColorSetQuery(q);
   if(set) return set.every(isColorFamilyName)&&matchesAllColorFamilies(p.heads,set);
   if(isColorFamilyName(q)&&matchesColorFamily(p.heads,q)) return true;
-  const statusTxt=p.online?(p.state==='printing'?'printing':p.state==='paused'?'paused':p.state==='error'?'error':p.state==='complete'?'complete':p.state==='cancelled'?'cancelled':'idle'):'offline';
+  const statusTxt=p.online?(p.state==='printing'?'printing':p.state==='paused'?'paused':p.state==='error'?'error':p.state==='complete'?'complete':p.state==='cancelled'?'cancelled':(p.state==='standby'||p.state==='idle')?'idle':''):'offline';
   return [p.brand||"",p.name||"",p.state||"",statusTxt].join(" ").toLowerCase().includes(q);
 }
 function needsDarkText(hex){
@@ -5714,7 +5804,7 @@ function renderQueueRow(p, qs, fleetRow, cat){
     const outsideNote=(qs&&qs.currentItem)?"":` <span class="pi-lbl">${t("queue.started_outside_queue")}</span>`;
     jobHtml=`<b title="${esc(full)}">${esc(name)}</b>${outsideNote}`;
     pctHtml=`<span class="qc-pct">${fillPct}%</span>`;
-    etaHtml=`<span class="qc-eta">${esc(fmtRemaining(fleetRow&&fleetRow.elapsed, fleetRow&&fleetRow.progress))}</span>`;
+    etaHtml=`<span class="qc-eta">${esc(fmtRowRemaining(fleetRow))}</span>`;
   } else if(cat==="blocked"){
     jobHtml=`${t("queue.waiting_for_bed_clear")} <button type="button" class="btn primary qbedclear-btn queue-confirm-bedclear" data-printer="${esc(p.id)}" data-item="${esc((qs&&qs.currentItem&&qs.currentItem.id)||"")}">${t("queue.bed_clear_print_next_button")}</button>`;
   } else if(cat==="attention"){
@@ -5752,7 +5842,7 @@ function renderQueueExpandedPanel(p, qs, cat){
     items.push({ tag:t("queue.tag_printing_now"), now:true,
       name:full||(fleetRow&&fleetRow.filename)||"—", full:full||(fleetRow&&fleetRow.filename)||"",
       pct:(fleetRow&&typeof fleetRow.progress==="number")?Math.round(fleetRow.progress*100)+"%":"",
-      eta:fmtRemaining(fleetRow&&fleetRow.elapsed, fleetRow&&fleetRow.progress) });
+      eta:fmtRowRemaining(fleetRow) });
   } else if(cat==="blocked"){
     items.push({ tag:t("queue.tag_blocked"), now:true, name:t("queue.waiting_for_bed_clear"), full:"" });
   } else if(cat==="attention"){
@@ -6146,7 +6236,11 @@ async function selectFile(name, source){
   try{ const m=await getJSON("/api/map?file="+encodeURIComponent(name)+sendRootQ());
     $("jobloading").classList.remove("show");
     if(m.error){ MAP=null; $("jobsechead").classList.remove("show"); return; }
-    MAP=m; if(m.plate) SEND_PLATE=m.plate; renderJob(); renderList(); renderFleet();
+    // MAPSEL again, as loadMap does: a redraw between the click and this
+    // answer drew the picker with the previous file's colours, and what it
+    // took up then (a suggestion, a Loaded file's kept choice and the note of
+    // it) is not about this file.
+    MAP=m; MAPSEL={}; if(m.plate) SEND_PLATE=m.plate; renderJob(); renderList(); renderFleet();
   }catch(e){ $("jobloading").classList.remove("show"); $("jobsechead").classList.remove("show"); }
 }
 
@@ -6175,6 +6269,16 @@ function neededColorsOrSlot(){ const need=neededColors(); return need.length?nee
 // with the server, so the Send dialog and the job card never grow their own
 // string matching. hasData false = the file names no printer at all; brand
 // false = it names one SnapCon does not know.
+// Whether the selected file says it was sliced for a printer other than a U1:
+// another known model, or another brand SnapCon knows. A file that names no
+// printer, or one SnapCon cannot place, is not counted: nothing is known of it.
+// What the file card says about "the U1's 4 toolheads" is left out for such a
+// file (a seven-colour project for a seven-nozzle Bambu Lab P3C carried it).
+function slicedForAnotherPrinter(fid){
+  if(!fid||!fid.hasData) return false;
+  if(fid.family) return fid.family!=="snapmaker-u1";
+  return !!fid.brand && fid.brand!=="SnapMaker";
+}
 function fileIdentity(){
   if(!MAP) return null;
   return PrinterIdentity.identifyFile({
@@ -6292,7 +6396,7 @@ function renderJob(){
   need.forEach(s=>{ const d=document.createElement("div"); d.className="need";
     d.innerHTML=`<span class="sw" style="background:${esc(s.hex||'#3a3f49')}"></span><span>${esc(s.type||'PLA')}</span><span class="nx">T${s.i+1}${s.wt?` · ${Math.ceil(parseFloat(s.wt))} g`:''}</span>`;
     strip.appendChild(d); });
-  const over=need.length>(MAP.physicalHeads||4) && !MAP.isFS;
+  const over=need.length>(MAP.physicalHeads||4) && !MAP.isFS && !slicedForAnotherPrinter(fid);
   $("nohint").innerHTML = t("fleet.job.uses_colors_prefix",{n:need.length,total:MAP.paletteCount},{html:true})+" "+
     (MAP.isFS
         ?t("fleet.job.hint_full_spectrum",{fork:fsFork},{html:true})
@@ -6324,9 +6428,18 @@ function fmtDuration(s){
   return sec+'s';
 }
 // Seconds left by linear extrapolation (elapsed ÷ progress), or null when it
-// can't be estimated. fmtRemaining() and the v2 card's "Est. done" share it.
+// can't be estimated. rowRemainingSeconds() falls back to it.
 function remainingSeconds(elapsed,progress){ if(!elapsed||!progress||progress<=0) return null; return Math.max(0, elapsed/progress-elapsed); }
-function fmtRemaining(elapsed,progress){ const rem=remainingSeconds(elapsed,progress); return rem==null ? '—' : fmtDuration(rem); }
+// A printer's time left, in seconds: the printer's own figure where its row
+// carries one (`remaining`: a Bambu Lab reports it, and no elapsed time to
+// work it out from), otherwise worked out from the time elapsed and the
+// progress, as for every other printer. null where neither is to be had.
+// Every place that shows a printer's time left reads it here.
+function rowRemainingSeconds(p){
+  if(p&&typeof p.remaining==="number"&&Number.isFinite(p.remaining)&&p.remaining>=0) return p.remaining;
+  return remainingSeconds(p&&p.elapsed,p&&p.progress);
+}
+function fmtRowRemaining(p){ const rem=rowRemainingSeconds(p); return rem==null ? '—' : fmtDuration(rem); }
 // "Est. done" on the v2 card: now + remaining, as the local time ("14:20"),
 // with the short weekday when it falls on another day ("Tue 09:15"). "—"
 // while paused (no finish time until it resumes) or when unknown. Pure.
@@ -6341,7 +6454,7 @@ function etaText(remainingSec, nowMs, state){
 // print is complete, otherwise "Est. done". Shared by the build and the
 // live updater.
 function cardV2EndText(p, nowMs){
-  return p.state==="complete" ? fmtFinishedTime(p.completedAt) : etaText(remainingSeconds(p.elapsed,p.progress), nowMs, p.state);
+  return p.state==="complete" ? fmtFinishedTime(p.completedAt) : etaText(rowRemainingSeconds(p), nowMs, p.state);
 }
 function cardV2FilamentText(p){ return p.filamentUsed!=null ? (p.filamentUsed/1000).toFixed(1)+' m' : '—'; }
 
@@ -6490,6 +6603,42 @@ function hexRGB(h){ if(!h) return null; const m=/^#?([0-9a-f]{6})$/i.exec(h.trim
 // Hungarian-style optimal assignment via brute-force enumeration.
 // For max 4 colors × 4 heads this is at most 4! = 24 evaluations — trivially fast.
 // Unmatched colors (fewer heads than colors) fall back to palette-index = head-index.
+// The pairing of n colours with m toolheads (each used once) that costs least
+// in all, as [colour, toolhead] index pairs: every colour where n <= m, every
+// toolhead otherwise. For defaultMapping where there are too many to try one
+// by one. It walks the subsets of the larger side (2^16 at most; more than
+// sixteen on a side, not seen on any printer, takes the nearest free one in
+// turn instead).
+function bestPairing(n, m, cost){
+  const swap=n>m, rows=swap?m:n, cols=swap?n:m;
+  const c=(r,col)=>swap?cost(col,r):cost(r,col);
+  const out=[];
+  if(cols>16){
+    const all=[];
+    for(let r=0;r<rows;r++) for(let col=0;col<cols;col++) all.push([c(r,col),r,col]);
+    all.sort((x,y)=>x[0]-y[0]);
+    const usedR=new Set(), usedC=new Set();
+    for(const [,r,col] of all){ if(usedR.has(r)||usedC.has(col)) continue; usedR.add(r); usedC.add(col); out.push(swap?[col,r]:[r,col]); }
+    return out;
+  }
+  // least[mask]: the least cost of giving the first rows the columns in mask.
+  const full=1<<cols, least=new Float64Array(full).fill(Infinity), took=new Int8Array(full).fill(-1), bits=new Uint8Array(full);
+  least[0]=0;
+  let best=-1;
+  for(let mask=0;mask<full;mask++){
+    if(mask) bits[mask]=bits[mask>>1]+(mask&1);
+    if(least[mask]===Infinity) continue;
+    const r=bits[mask];
+    if(r===rows){ if(best<0||least[mask]<least[best]) best=mask; continue; }
+    for(let col=0;col<cols;col++){
+      if(mask&(1<<col)) continue;
+      const next=mask|(1<<col), v=least[mask]+c(r,col);
+      if(v<least[next]){ least[next]=v; took[next]=col; }
+    }
+  }
+  for(let r=rows-1, mask=best; r>=0 && mask>0; r--){ const col=took[mask]; out.push(swap?[col,r]:[r,col]); mask&=~(1<<col); }
+  return out;
+}
 function defaultMapping(need, heads){
   if(!SUGGEST_MATCHING){ const map={}; need.forEach(n=>{ map[n.i]=n.i; }); return map; }
   const loaded = heads.map((h,hi)=>({hi,h})).filter(x=>x.h&&x.h.loaded);
@@ -6518,6 +6667,22 @@ function defaultMapping(need, heads){
     const {hex:nh}=need[ci], {h}=loaded[hj];
     return (nh&&h.hex)?colorDist(nh,h.hex):1e9;
   };
+
+  // Trying every pairing, below, is 24 for four toolheads and 5,040 for seven
+  // lanes, but 362,880 for nine and beyond counting for sixteen trays. Past
+  // 50,000 the same best total is found another way (bestPairing), so a card
+  // with many lanes does not hold the page up. The bound is above everything
+  // a printer with four toolheads can reach (sixteen colours: 43,680), so
+  // their suggestion is made exactly as it always was.
+  let pairings=1;
+  for(let i=0;i<k;i++) pairings=pairings*(n-i)*(m-i)/(i+1);
+  if(pairings>50000){
+    const pairs=bestPairing(n, m, cost);
+    const got=new Set();
+    pairs.forEach(([ci,hj])=>{ map[need[ci].i]=loaded[hj].hi; got.add(ci); });
+    need.forEach((nc,ni)=>{ if(!got.has(ni)) map[nc.i]=nc.i; });
+    return map;
+  }
 
   let bestTotal=Infinity, bestCs=null, bestHp=null;
   for(const cs of choose(cIdxs,k)){
@@ -6803,7 +6968,7 @@ function updateFleetCardLiveValues(card, p){
   // Absent by design once the print completes — that cell becomes
   // "Finished <time>" instead, which is driven by completedAt and stays
   // structural. setText simply finds nothing then.
-  setText('[data-live="remaining"]', fmtRemaining(p.elapsed,p.progress));
+  setText('[data-live="remaining"]', fmtRowRemaining(p));
   // The target moves with the reading (both live on p.hotend/p.bed), so
   // setting a new bed target has to show up here too, not wait for the
   // next structural change.
@@ -7013,7 +7178,7 @@ function buildCardStatsV2(p){
     : `<div class="v2-thumb"></div>`;
   const headline=`<div class="v2-headline">`+
     (done ? `<span class="v2-left">${esc(t("fleet.progress.done"))}</span>`
-          : `<span class="v2-left"><span data-live="remaining">${fmtRemaining(p.elapsed,p.progress)}</span><span class="v2-left-unit"> ${esc(t("fleet.progress.left_suffix"))}</span></span>`)+
+          : `<span class="v2-left"><span data-live="remaining">${fmtRowRemaining(p)}</span><span class="v2-left-unit"> ${esc(t("fleet.progress.left_suffix"))}</span></span>`)+
     `<span class="prog-pct ${pctCls}" data-live="pct">${pct}%</span></div>`;
   const bar=`<div class="prog-track ${trackCls}"><div class="prog-fill ${pctCls}" data-live="bar" style="width:${pct}%;animation-delay:-${(Date.now()/1000%8).toFixed(2)}s"></div></div>`;
   const under=`<div class="v2-under">`+
@@ -7021,6 +7186,124 @@ function buildCardStatsV2(p){
     `<div class="v2-under-end"><div class="v2-under-label">${esc(done?t("fleet.progress.finished_label"):t("fleet.progress.eta_label"))}</div><div class="v2-under-val" data-live="eta">${esc(cardV2EndText(p, Date.now()))}</div></div>`+
     `</div>`;
   return stats+`<div class="v2-main">${thumb}<div class="v2-prog"><div class="v2-file" title="${esc(stem||'')}">${esc(stem||'—')}</div>${headline}${bar}${under}</div></div>`;
+}
+
+// The pull-down that stands for the row of squares where a printer offers more
+// toolheads or lanes than four squares hold: a Bambu Lab with seven or nine
+// lanes, or with two AMS units (owner, 2026-12-13). Every one offered is
+// listed with its own name, material and colour (nearestColorName: SnapCon's
+// word for it, not the printer's); an empty one is listed and cannot be chosen. The
+// dot beside it is the colour of the one chosen, since a list cannot show
+// colours on every browser and phone. Each option says its colour and whether
+// its material suits this colour of the file, so a pick can update the row
+// where it stands (headSelectChanged). allHeads: [{hi, h}], chosen: the hi
+// chosen, or "".
+function headSelectHtml(p, n, allHeads, chosen){
+  const at=allHeads.find(x=>String(x.hi)===String(chosen));
+  const opts=allHeads.map(({hi,h})=>{
+    const loaded=!!(h&&h.loaded), label=(h&&h.label)||("T"+(hi+1));
+    const hex=loaded&&h.hex?String(h.hex).toUpperCase():"";
+    const text=loaded ? [label, h.material||"", nearestColorName(hex)].filter(Boolean).join(" · ") : label+" · "+t("fleet.card.lane_empty");
+    const ok=!(loaded&&n.type&&h.material&&!materialMatches(n.type,h.material));
+    // Its own colour as the option's background, for the browsers that draw one.
+    const paint=hex?` style="background:${esc(hex)};color:${needsDarkText(hex)?"#111":"#fff"}"`:"";
+    return `<option value="${hi}"${at&&at.hi===hi?" selected":""}${loaded?"":" disabled"}${paint} data-hex="${esc(hex)}" data-ok="${ok?1:0}">${esc(text)}</option>`;
+  }).join("");
+  const dot=at&&at.h&&at.h.loaded&&at.h.hex?esc(String(at.h.hex).toUpperCase()):"transparent";
+  return `<div class="head-pick"><span class="hp-dot" style="background:${dot}"></span>`+
+    `<select class="field hp-select" data-card="${p.id}" data-pi="${n.i}" aria-label="${esc(t("fleet.card.printer_toolheads_header")+": T"+(n.i+1))}">`+
+    `${at?"":`<option value="" selected disabled>—</option>`}${opts}</select></div>`;
+}
+// A pull-down of the picker was changed: that toolhead for that colour, in the
+// picker's one state (MAPSEL). The row is updated where it stands (the dot's
+// colour, the material check), not drawn again: drawing it again would take
+// the list away from someone going through it with the keyboard.
+function headSelectChanged(sel){
+  MAPSEL[sel.dataset.card+":"+sel.dataset.pi]=sel.value;
+  headSelectShow(sel);
+}
+// The row of a pull-down that was changed, updated where it stands.
+function headSelectShow(sel){
+  const opt=sel.selectedOptions&&sel.selectedOptions[0], row=sel.closest(".cmaprow");
+  if(!opt||!row) return;
+  const dot=row.querySelector(".hp-dot"), arrow=row.querySelector(".arrow");
+  if(dot) dot.style.background=opt.dataset.hex||"transparent";
+  if(arrow) arrow.textContent=opt.dataset.ok==="0"?'❌':'➜';
+}
+// The toolhead picker for the file selected in SnapCon, on this printer: one
+// row for each colour of the file, with the toolheads it can be printed from.
+// "" where no choice applies; a note where the printer follows a choice, but
+// not for this kind of file. canSend: the printer can be sent this file now
+// (online, a file selected, not printing, not in maintenance); the caller
+// knows. Its state is MAPSEL (read by pickerMap), which it
+// fills in where nothing is chosen yet, so what it shows is what is sent.
+// Drawn in two places over that one state: on the Full card (buildCardHtml),
+// and in the print options dialog in the views whose card shows no picker
+// (renderQuickPrintPicker). A click on one of its squares is taken by the
+// place it is drawn in.
+function toolheadPickerHtml(p, canSend){
+  const heads=(p.heads||[]);
+  let mapHtml="";
+  if(canSend && ALLOW_MAPPING && headMappingApplies(p, SELECTED)){
+    // A single-material file reports no used colors — that still means
+    // "pick which loaded head feeds this print", so fall back to one
+    // unnamed slot standing in for the whole file (see neededColorsOrSlot()).
+    const cmapNeed=neededColorsOrSlot();
+    // Material first, colour second: defaultMapping() pairs on colour alone,
+    // so a file's PETG could be pre-assigned to a PLA tray that happens to be
+    // the same shade. Anything the printer cannot supply the material for is
+    // left unassigned rather than pre-filled with a tray that would fail.
+    const dft=defaultMapping(cmapNeed, heads.map(h=>(h&&h.mappable===false)?null:h));
+    for(const n of cmapNeed){
+      const h=heads[dft[n.i]];
+      if(n.type&&h&&h.material&&!materialMatches(n.type,h.material)) delete dft[n.i];
+    }
+    // Slots a print can actually be fed from. A connector may mark one it
+    // reports but cannot print from (a Bambu external spool holder, whose
+    // protocol is unverified) with mappable:false — offering it would let
+    // someone choose a slot the connector then refuses. Everything else keeps
+    // the original four-slot picker exactly as it was.
+    const mappable=heads.map((h,i)=>({hi:i,h})).filter(x=>!(x.h&&x.h.mappable===false));
+    const offered=mappable.length?mappable:Array.from({length:4},(_,i)=>({hi:i,h:heads[i]||null}));
+    // More than four: a pull-down for each colour (headSelectHtml), not squares.
+    const wide=offered.length>4, allHeads=wide?offered:offered.slice(0,4);
+    // There, a colour is not started on a lane that is empty (as above for a wrong material).
+    if(wide) for(const n of cmapNeed){ const h=heads[dft[n.i]]; if(!(h&&h.loaded)) delete dft[n.i]; }
+    if(allHeads.some(x=>x.h&&x.h.loaded)){
+      // This printer's Loaded file is the file selected: the picker starts
+      // from the choice kept with it (startPickerFromLoadedFile).
+      startPickerFromLoadedFile(p, cmapNeed, allHeads);
+      const rows=cmapNeed.map(n=>{
+        const saved=MAPSEL[p.id+":"+n.i];
+        const chosen=(saved!==undefined)?String(saved):String(dft[n.i]??"");
+        if(saved===undefined && dft[n.i]!==undefined) MAPSEL[p.id+":"+n.i]=String(dft[n.i]);
+        const hbtns=wide?"":allHeads.map(({hi,h})=>{
+          const loaded=!!(h&&h.loaded);
+          const isSel=chosen!==""&&chosen===String(hi);
+          const bg=esc(loaded?(h.hex||'#3a3f49'):'#2a2d36');
+          const hDark=needsDarkText(loaded?h.hex:null);
+          return `<button class="hs-sq${isSel?' selected':''}${loaded?'':' empty'}${hDark?' light-bg':''}" style="background:${bg}" data-card="${p.id}" data-pi="${n.i}" data-hi="${hi}"${loaded?'':' disabled'}>` +
+                 `<span class="hs-lbl">${esc((h&&h.label)||("T"+(hi+1)))}</span>` +
+                 `<span class="hs-mat">${esc(loaded&&h.material?h.material:'')}</span></button>`;
+        }).join("");
+        const info=[n.type, n.wt?Math.ceil(parseFloat(n.wt))+'g':''].filter(Boolean).join(', ');
+        const fDark=needsDarkText(n.hex);
+        const assignedH=chosen!==""?allHeads.find(x=>String(x.hi)===String(chosen))?.h:null;
+        // Same rule the Send dialog blocks on: a tray of a different material
+        // prints at the wrong temperature and fails a few layers in.
+        const matMismatch=!!(n.type&&assignedH?.material&&!materialMatches(n.type,assignedH.material));
+        return `<div class="cmaprow">` +
+               `<div class="fsq${fDark?' light-bg':''}" style="background:${esc(n.hex||'#3a3f49')}"><span class="fsq-t">T${n.i+1}</span>${info?`<span class="fsq-info">${esc(info)}</span>`:''}</div>` +
+               `<span class="arrow">${matMismatch?'❌':'➜'}</span>${wide?headSelectHtml(p,n,allHeads,chosen):`<div class="head-btns">${hbtns}</div>`}</div>`;
+      }).join("");
+      mapHtml=`<div class="cmap"><div class="cmaphdr-row"><span class="cmaphdr">${esc(t("fleet.card.model_color_header"))}</span><span class="cmaphdr">${esc(t("fleet.card.printer_toolheads_header"))}</span></div>${rows}</div>`;
+    }
+  } else if(canSend && ALLOW_MAPPING && p.capabilities?.headMapping){
+    // The printer maps toolheads, but not for this kind of file: say what it
+    // will do instead of offering a choice it would not follow.
+    mapHtml=`<div class="cmap"><div class="settings-help">${esc(t("fleet.card.map_by_number_note"))}</div></div>`;
+  }
+  return mapHtml;
 }
 
 // Builds one printer's card element. `need` (neededColors()) and
@@ -7048,7 +7331,7 @@ function buildCardHtml(p, need, dragEnabled){
     const tagColor=parseColorTag(p.tags);
     if(tagColor){ card.classList.add("tag-tinted"); card.style.setProperty("--tag-color",tagColor); }
     // status pill
-    const {statusColor, statusTxt}=statusColorText(p);
+    const {statusColor, statusTxt, statusTitle}=statusColorText(p);
     // heads
     const heads=(p.heads||[]);
     const headsHtml=heads.map((h,i)=>{
@@ -7063,57 +7346,9 @@ function buildCardHtml(p, need, dragEnabled){
     const maintMode = p.state==="maintenance";
     const canSend = p.online && SELECTED && !busy && !maintMode;
     // per-color head picker (default: greedy nearest distinct head)
-    let mapHtml="";
-    if(canSend && ALLOW_MAPPING && p.capabilities?.headMapping){
-      // A single-material file reports no used colors — that still means
-      // "pick which loaded head feeds this print", so fall back to one
-      // unnamed slot standing in for the whole file (see neededColorsOrSlot()).
-      const cmapNeed=neededColorsOrSlot();
-      // Material first, colour second: defaultMapping() pairs on colour alone,
-      // so a file's PETG could be pre-assigned to a PLA tray that happens to be
-      // the same shade. Anything the printer cannot supply the material for is
-      // left unassigned rather than pre-filled with a tray that would fail.
-      const dft=defaultMapping(cmapNeed, heads.map(h=>(h&&h.mappable===false)?null:h));
-      for(const n of cmapNeed){
-        const h=heads[dft[n.i]];
-        if(n.type&&h&&h.material&&!materialMatches(n.type,h.material)) delete dft[n.i];
-      }
-      // Slots a print can actually be fed from. A connector may mark one it
-      // reports but cannot print from (a Bambu external spool holder, whose
-      // protocol is unverified) with mappable:false — offering it would let
-      // someone choose a slot the connector then refuses. Everything else keeps
-      // the original four-slot picker exactly as it was.
-      const mappable=heads.map((h,i)=>({hi:i,h})).filter(x=>!(x.h&&x.h.mappable===false));
-      const allHeads=(mappable.length?mappable:Array.from({length:4},(_,i)=>({hi:i,h:heads[i]||null}))).slice(0,4);
-      if(allHeads.some(x=>x.h&&x.h.loaded)){
-        const rows=cmapNeed.map(n=>{
-          const saved=MAPSEL[p.id+":"+n.i];
-          const chosen=(saved!==undefined)?String(saved):String(dft[n.i]??"");
-          if(saved===undefined && dft[n.i]!==undefined) MAPSEL[p.id+":"+n.i]=String(dft[n.i]);
-          const hbtns=allHeads.map(({hi,h})=>{
-            const loaded=!!(h&&h.loaded);
-            const isSel=chosen!==""&&chosen===String(hi);
-            const bg=esc(loaded?(h.hex||'#3a3f49'):'#2a2d36');
-            const hDark=needsDarkText(loaded?h.hex:null);
-            return `<button class="hs-sq${isSel?' selected':''}${loaded?'':' empty'}${hDark?' light-bg':''}" style="background:${bg}" data-card="${p.id}" data-pi="${n.i}" data-hi="${hi}"${loaded?'':' disabled'}>` +
-                   `<span class="hs-lbl">${esc((h&&h.label)||("T"+(hi+1)))}</span>` +
-                   `<span class="hs-mat">${esc(loaded&&h.material?h.material:'')}</span></button>`;
-          }).join("");
-          const info=[n.type, n.wt?Math.ceil(parseFloat(n.wt))+'g':''].filter(Boolean).join(', ');
-          const fDark=needsDarkText(n.hex);
-          const assignedH=chosen!==""?allHeads.find(x=>String(x.hi)===String(chosen))?.h:null;
-          // Same rule the Send dialog blocks on: a tray of a different material
-          // prints at the wrong temperature and fails a few layers in.
-          const matMismatch=!!(n.type&&assignedH?.material&&!materialMatches(n.type,assignedH.material));
-          return `<div class="cmaprow">` +
-                 `<div class="fsq${fDark?' light-bg':''}" style="background:${esc(n.hex||'#3a3f49')}"><span class="fsq-t">T${n.i+1}</span>${info?`<span class="fsq-info">${esc(info)}</span>`:''}</div>` +
-                 `<span class="arrow">${matMismatch?'❌':'➜'}</span><div class="head-btns">${hbtns}</div></div>`;
-        }).join("");
-        mapHtml=`<div class="cmap"><div class="cmaphdr-row"><span class="cmaphdr">${esc(t("fleet.card.model_color_header"))}</span><span class="cmaphdr">${esc(t("fleet.card.printer_toolheads_header"))}</span></div>${rows}</div>`;
-      }
-    }
+    const mapHtml=toolheadPickerHtml(p, canSend);
     card.innerHTML=`
-      <div class="top">${gridToolbarActive()?`<label class="cam-select"><input type="checkbox" class="cam-chk checkbox-input on-surface" data-camsel="${p.id}"${CAM_SELECTED.has(p.id)?' checked':''}></label>`:''}<span class="pn"><span><div class="hdr-brand">${brandHtml(p)}</div><div class="hdr-name">${esc(p.name)}</div></span></span><div class="card-right">${mode?(webUiPill?`<div class="card-pills">${webUiPill}</div>`:''):p.online?`<div class="card-pills">${canEject(p)?`<button class="pill-btn pill-btn-sm" ${canAct()?"":"disabled"} data-eject="${p.id}" title="${esc(t("printer.action_eject"))}"><img src="/eject-pill.svg" alt="${esc(t("printer.action_eject"))}"></button>`:''}${p.capabilities?.camera?`<button class="pill-btn pill-btn-sm" data-snap="${p.id}" title="${esc(t("printer.action_camera"))}"><img src="/camera-pill.svg" alt="${esc(t("printer.action_camera"))}"></button>`:''}${webUiPill}</div>`:''}<span class="status-badge${dragEnabled?' drag-handle':''}"${dragEnabled?` draggable="true" title="${esc(t("fleet.card.drag_title"))}"`:''} style="--status-color:${statusColor}">${statusTxt}</span></div></div>
+      <div class="top">${gridToolbarActive()?`<label class="cam-select"><input type="checkbox" class="cam-chk checkbox-input on-surface" data-camsel="${p.id}"${CAM_SELECTED.has(p.id)?' checked':''}></label>`:''}<span class="pn"><span><div class="hdr-brand">${brandHtml(p)}</div><div class="hdr-name">${esc(p.name)}</div></span></span><div class="card-right">${mode?(webUiPill?`<div class="card-pills">${webUiPill}</div>`:''):p.online?`<div class="card-pills">${canEject(p)?`<button class="pill-btn pill-btn-sm" ${canAct()?"":"disabled"} data-eject="${p.id}" title="${esc(t("printer.action_eject"))}"><img src="/eject-pill.svg" alt="${esc(t("printer.action_eject"))}"></button>`:''}${p.capabilities?.camera?`<button class="pill-btn pill-btn-sm" data-snap="${p.id}" title="${esc(t("printer.action_camera"))}"><img src="/camera-pill.svg" alt="${esc(t("printer.action_camera"))}"></button>`:''}${webUiPill}</div>`:''}<span class="status-badge${dragEnabled?' drag-handle':''}"${dragEnabled?` draggable="true" title="${esc(t("fleet.card.drag_title"))}"`:(statusTitle?` title="${esc(statusTitle)}"`:'')} style="--status-color:${statusColor}">${esc(statusTxt)}</span></div></div>
       ${mode==="offline"?'':`<div class="prism-line${p.state==='error'?' err-line':p.state==='cancelled'?' cancelled-line':p.state==='paused'?' pause-line':p.state==='complete'?' complete-line':''}"></div>`}
       ${VIEW_MODE==='camera'?(!p.online
           ? `<div class="cam-shot-placeholder"><span>${esc(statusTxt)}</span></div>`
@@ -7208,7 +7443,7 @@ function buildCardHtml(p, need, dragEnabled){
           `<div class="prog-time-sep"></div>`+
           (p.state==='complete'
             ? `<div class="prog-time-cell end"><span class="prog-time-label">${esc(t("fleet.progress.finished_label"))}</span><span class="prog-time-val">${fmtFinishedTime(p.completedAt)}</span></div>`
-            : `<div class="prog-time-cell end"><span class="prog-time-label">${esc(t("fleet.progress.remaining_label"))}</span><span class="prog-time-val" data-live="remaining">${fmtRemaining(p.elapsed,p.progress)}</span></div>`)+
+            : `<div class="prog-time-cell end"><span class="prog-time-label">${esc(t("fleet.progress.remaining_label"))}</span><span class="prog-time-val" data-live="remaining">${fmtRowRemaining(p)}</span></div>`)+
           `</div>`)+`</div>`;
       })():""}
       ${p.online&&!(p.errorCode||p.message)&&p.capabilities?.filamentHeads?cardLanesHtml(p,heads):''}
@@ -7228,7 +7463,7 @@ function buildCardHtml(p, need, dragEnabled){
             // (data-act="cancel", an irreversible cancel — not a pause-like
             // stop). Icon/handler unchanged, text only.
             + `<button class="btn-chip danger" ${canAct()?"":"disabled"} data-ctl="${p.id}" data-act="cancel" title="${esc(t("common.cancel"))}"><img src="/stop-icon.svg" alt=""><span>${esc(t("common.cancel"))}</span></button>`
-            + `<button class="btn-chip danger" ${canAct()&&!estopUnsupported(p)?"":"disabled"} data-estop="${p.id}" title="${esc(estopUnsupported(p)?t("printer.action_estop_unsupported_title"):t("printer.action_estop_title"))}"><img src="/estop-icon.svg" alt=""><span>${esc(t("printer.action_estop"))}</span></button>`
+            + `<button class="btn-chip danger" ${canAct()&&!estopUnsupported(p)?"":"disabled"} data-estop="${p.id}" title="${esc(estopUnsupported(p)?t("printer.action_estop_unavailable_title"):t("printer.action_estop_title"))}"><img src="/estop-icon.svg" alt=""><span>${esc(t("printer.action_estop"))}</span></button>`
           : `<button class="btn-chip" ${sendBtnAttrs(p,true,p.online&&!busy&&!maintMode&&canAct(),{card:true})} data-id="${p.id}" data-start="1" title="${sendInFlight(p)?esc(t("fleet.upload.waiting_title")):maintMode?esc(t("printer.action_maintenance_mode_title")):SELECTED?esc(t("printer.action_print_title_selected")):esc(t("printer.action_print_title_pick"))}"><img src="/print-icon.svg" alt=""><span>${esc(t("printer.action_print"))}</span></button>`
             // Able to take a job: Print · Reprint (after a finished print) · Upload · Preheat.
             + (p.state==='complete'&&p.filename?`<button class="btn-chip" ${canAct()?"":"disabled"} data-reprint="${p.id}" title="${esc(t("printer.action_reprint_title",{filename:p.filename}))}"><img src="/reprint-icon.svg" alt=""><span>${esc(t("printer.action_reprint"))}</span></button>`:"")
@@ -7278,7 +7513,7 @@ function compactCardActions(p){
     }
     const danger=[
       { label:t("fleet.compact.cancel_print"), attrs:`${act} data-ctl="${p.id}" data-act="cancel" title="${esc(t("fleet.compact.cancel_print"))}"` },
-      { label:t("printer.action_estop"), attrs:`${canAct()&&!estopUnsupported(p)?"":"disabled"} data-estop="${p.id}" title="${esc(estopUnsupported(p)?t("printer.action_estop_unsupported_title"):t("printer.action_estop_title"))}"` },
+      { label:t("printer.action_estop"), attrs:`${canAct()&&!estopUnsupported(p)?"":"disabled"} data-estop="${p.id}" title="${esc(estopUnsupported(p)?t("printer.action_estop_unavailable_title"):t("printer.action_estop_title"))}"` },
     ];
     return { main, more:[], danger };
   }
@@ -7375,15 +7610,123 @@ function compactSpoolTilesHtmlRefresh(heads, activeExt, printerId, canUnload, fa
   return `<div ${laneGridAttrs(lanes.length,family).replace('class="rf-lanes','class="cc-tiles rf-lanes')}>${tiles}</div>`;
 }
 
+// Whether a toolhead choice means anything for this file on this printer. A
+// printer may follow one for some kinds of file only and says so in
+// capabilities.headMappingFor: the FlashForge Creator 5 follows it for a .3mf
+// and ignores it for a plain .gcode, which prints each colour on the toolhead
+// of the same number. Offering the picker there would show a colour going to
+// one toolhead and print it on another. Every place that offers a choice, and
+// every place that sends one, asks this.
+function headMappingApplies(p, fileName){
+  const c=p&&p.capabilities;
+  if(!c||!c.headMapping) return false;
+  if(c.headMappingFor==="3mf") return /\.3mf$/i.test(String(fileName||""));
+  return true;
+}
+// The toolhead choice the card's picker holds for this printer and the selected
+// file, as { colour: toolhead }. Empty where no choice applies: mapping is off,
+// the printer follows none for this kind of file, or no picker was drawn for it.
+// The one way the picker is read, for a new send and for a Loaded file's Print.
+function pickerMap(printerId, file){
+  const map={};
+  if(ALLOW_MAPPING && headMappingApplies(FLEET.find(f=>f.id===printerId), file)) neededColorsOrSlot().forEach(n=>{ const v=MAPSEL[printerId+":"+n.i]; if(v!==undefined) map[n.i]=parseInt(v,10); });
+  return map;
+}
+// The toolhead choice kept with a printer's Loaded file ({ colour: toolhead },
+// as the fleet row gives it), when the picker on its card is about that very
+// file: the file selected in SnapCon is the Loaded file, and the plate shown is
+// the plate that was sent. Otherwise null. Print of the Loaded file sends what
+// the picker shows (pickerMap), so the picker has to start from this and not
+// from SnapCon's suggestion, or selecting the file again would quietly replace
+// what was chosen when it was sent.
+function loadedFileChoice(p){
+  const q=p&&p.queuedFile;
+  if(!q||q.status!=="ready"||!q.map||!selectedIsFile(q.name)) return null;
+  if(q.plate!=null&&q.plate!==SEND_PLATE) return null;
+  return q.map;
+}
+// Starts the card's picker from the choice kept with this printer's Loaded
+// file, once for each time the file was sent: MAPSEL[id+":from"] remembers
+// which sending the picker was started from (the Loaded file's ts), and goes
+// with MAPSEL when a file is selected. After that the picker is the
+// operator's. need: the file's colours; offered: the toolheads the picker
+// offers ({hi, h}). A kept toolhead that is not offered or is empty now is
+// left to SnapCon's suggestion, which buildCardHtml fills in next.
+function startPickerFromLoadedFile(p, need, offered){
+  const kept=loadedFileChoice(p);
+  if(!kept || MAPSEL[p.id+":from"]===p.queuedFile.ts) return;
+  MAPSEL[p.id+":from"]=p.queuedFile.ts;
+  for(const n of need){
+    const hi=kept[n.i];
+    if(hi!==undefined && offered.some(x=>x.hi===hi&&x.h&&x.h.loaded)) MAPSEL[p.id+":"+n.i]=String(hi);
+    else delete MAPSEL[p.id+":"+n.i];
+  }
+}
+// Whether the file selected in SnapCon is this file on a printer, by its name
+// (the folder it sits in here is not part of its name there). The picker on
+// that printer's card is then showing a choice for the very file in question.
+function selectedIsFile(filename){
+  if(!SELECTED||!MAP||!filename) return false;
+  return String(SELECTED).replace(/\\/g,"/").split("/").pop()===filename;
+}
+// Whether a loaded spool opens the filament dialog: when the printer can do
+// something with it. Unload it, or — on a printer with no unload command, such
+// as the FlashForge Creator 5 — set its colour and material (openUnload()
+// then shows the colour view alone).
+function spoolActionable(p){
+  const c=p&&p.capabilities;
+  return !!(c&&(c.unloadFilament||c.setColor));
+}
 // A card's filament lanes, in the design that is on. One place for each card
 // kind, used when the card is built and again by syncCardActiveLane(), so the
 // two can never draw the lanes differently.
+// ---- The filament display of a printer that swaps nozzles ----
+// A Bambu Lab P3C has seven nozzles, each with its own filament (an H3C nine):
+// too many for the two-column lanes, which made its card far taller than the
+// others. For such a printer the filament section is a spool per nozzle in two
+// staggered rows (even numbers above, odd below), each with its number and
+// material, a thin line in the filament's colour down to a small nozzle, as
+// Bambu's own filament view arranges them (owner, 2026-12-10).
+//
+// Which printer: the connector says so in capabilities.nozzleRack, from what
+// the printer itself reports. Never a brand or a model name here.
+// Where a slot stands: slot j of n is at j/(n+1) of the width, so any number of
+// slots is spread evenly; nothing is fixed at seven. Sizes are the style
+// sheet's (.nzr-*), by card kind and by how many slots there are.
+function nozzleRackLanes(p){
+  return !!(p&&p.capabilities&&p.capabilities.nozzleRack) && Array.isArray(p.heads) && p.heads.length>0;
+}
+// The small nozzle under each slot: the filament guide, the heater block with
+// its fins, the neck, the cone and the tip. One drawing for every slot.
+function nozzleRackNozzleSvg(){
+  return `<svg class="nzr-noz" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 16" aria-hidden="true"><rect x="6" y="0" width="2" height="3.4"/><rect x="2" y="3.2" width="10" height="5.2" rx="1.2"/><rect class="nzr-fin" x="3.4" y="5" width="7.2" height=".8"/><rect class="nzr-fin" x="3.4" y="6.6" width="7.2" height=".8"/><rect x="5" y="8.4" width="4" height="1.8"/><path d="M3.2 10.2h7.6l-2.5 3.6H5.7z"/><rect x="6.2" y="13.8" width="1.6" height="2.2"/></svg>`;
+}
+function nozzleRackHtml(heads, activeExt, printerId, canUnload, full){
+  const lanes=heads||[], n=lanes.length;
+  if(!n) return "";
+  const items=lanes.map((h,i)=>{
+    const j=i+1, loaded=!!(h&&h.loaded), active=loaded&&activeExt===i;
+    const label=(h&&h.label)||headLabel(i);
+    const hex=(h&&h.hex)||"#383a4a", material=(h&&h.material)||"";
+    const title=loaded?(material?t("fleet.compact.slot_title",{slot:label,material}):t("fleet.compact.slot_title_bare",{slot:label})):t("fleet.compact.slot_empty_title",{slot:label});
+    const spool=loaded?spoolSvg(esc(hex),active,`nzr-${printerId}-${i}`):emptySpoolSvg();
+    const cls=`nzr-lane ${j%2===0?"nzr-top":"nzr-bot"}${active?" active":""}${loaded?"":" empty"}`;
+    const style=`left:${+(j/(n+1)*100).toFixed(3)}%;--nzr-c:${esc(loaded?hex:"transparent")}`;
+    const inner=`<span class="nzr-spool">${spool}</span><span class="nzr-label"><b>${esc(label)}</b> ${loaded?esc(material):esc(t("fleet.card.lane_empty"))}</span><span class="nzr-line"></span>${nozzleRackNozzleSvg()}`;
+    return (canUnload&&loaded)
+      ? `<button type="button" class="${cls} spool-click${canAct()?"":" inert-action"}" style="${style}" title="${esc(title)}" data-unload-printer="${printerId}" data-unload-ext="${i}">${inner}</button>`
+      : `<span class="${cls}" style="${style}" title="${esc(title)}">${inner}</span>`;
+  }).join("");
+  return `<div class="nzr ${full?"nzr-full":"nzr-compact"}${n>=10?" nzr-n10":n>=8?" nzr-n8":""}" style="--nzr-n:${n}">${items}</div>`;
+}
 function cardLanesHtml(p, heads){
-  return (/* UI-REFRESH Part 5 */uiRefresh()?afcLanesHtmlRefresh(heads,p.activeExt,p.id,!!p.capabilities?.unloadFilament,p.state==='complete',p.printerFamily):afcLanesHtml(heads,p.activeExt,p.id,!!p.capabilities?.unloadFilament,p.state==='complete'));
+  if(nozzleRackLanes(p)) return `<div class="afc-section">${nozzleRackHtml(heads,p.activeExt,p.id,spoolActionable(p),true)}</div>`;
+  return (/* UI-REFRESH Part 5 */uiRefresh()?afcLanesHtmlRefresh(heads,p.activeExt,p.id,spoolActionable(p),p.state==='complete',p.printerFamily):afcLanesHtml(heads,p.activeExt,p.id,spoolActionable(p),p.state==='complete'));
 }
 // UI-REFRESH Part 5: the refresh's 2-column chips, or the classic tiles.
 function compactLanesHtml(p){
-  return (uiRefresh() ? compactSpoolTilesHtmlRefresh(p.heads,p.activeExt,p.id,!!p.capabilities?.unloadFilament,p.printerFamily) : compactSpoolTilesHtml(p.heads,p.activeExt,p.id,!!p.capabilities?.unloadFilament));
+  if(nozzleRackLanes(p)) return `<div class="cc-tiles nzr-wrap">${nozzleRackHtml(p.heads,p.activeExt,p.id,spoolActionable(p),false)}</div>`;
+  return (uiRefresh() ? compactSpoolTilesHtmlRefresh(p.heads,p.activeExt,p.id,spoolActionable(p),p.printerFamily) : compactSpoolTilesHtml(p.heads,p.activeExt,p.id,spoolActionable(p)));
 }
 // The toolhead in use (p.activeExt) is not in cardSignature(): on a
 // multi-colour print it changes at every tool change, and while it was in
@@ -7406,7 +7749,7 @@ function compactLanesHtml(p){
 function syncCardActiveLane(card, p){
   const root=card.querySelector(".afc-section, .cc-tiles");
   if(!root) return;
-  const lanes=root.querySelectorAll(".afc-lane-card, .cc-tile");
+  const lanes=root.querySelectorAll(".afc-lane-card, .cc-tile, .nzr-lane");
   let shown=-1;
   for(let i=0;i<lanes.length;i++) if(lanes[i].classList.contains("active")){ shown=i; break; }
   const head=(p.heads||[])[p.activeExt];
@@ -7428,7 +7771,7 @@ function buildCompactCardHtml(p, dragEnabled){
   if(tagColor){ card.classList.add("tag-tinted"); card.style.setProperty("--tag-color",tagColor); }
   // The badge, the line under the header and the state's numbers all take
   // the badge's colour.
-  const {statusColor, statusTxt}=statusColorText(p);
+  const {statusColor, statusTxt, statusTitle}=statusColorText(p);
   card.style.setProperty("--status-color",statusColor);
   // A card rebuilt while its menu is open loses that menu; focus that was in
   // it goes to the new card's "···" button. Focus on <body> counts too: a
@@ -7458,7 +7801,7 @@ function buildCompactCardHtml(p, dragEnabled){
   const header=`<div class="top cc-top"><div class="cc-head">${gridToolbarActive()?`<label class="cam-select"><input type="checkbox" class="cam-chk checkbox-input on-surface" data-camsel="${p.id}"${CAM_SELECTED.has(p.id)?' checked':''}></label>`:''}`+
     `<div class="hdr-brand" title="${esc(brandTitle)}">${esc(brandLine)}</div>`+
     `<div class="card-right">${pills?`<div class="card-pills">${pills}</div>`:''}`+
-    `<span class="status-badge cc-badge${pulse?' cc-pulse':''}${dragEnabled?' drag-handle':''}"${dragEnabled?` draggable="true" title="${esc(t("fleet.card.drag_title"))}"`:''}><span class="cc-dot" aria-hidden="true"></span>${esc(statusTxt)}</span></div></div>`+
+    `<span class="status-badge cc-badge${pulse?' cc-pulse':''}${dragEnabled?' drag-handle':''}"${dragEnabled?` draggable="true" title="${esc(t("fleet.card.drag_title"))}"`:(statusTitle?` title="${esc(statusTitle)}"`:'')}><span class="cc-dot" aria-hidden="true"></span>${esc(statusTxt)}</span></div></div>`+
     `<div class="hdr-name" title="${esc(p.name)}">${esc(p.name)}</div></div>`;
 
   // Body, by state. Each line is made of parts; a part whose value is
@@ -7502,7 +7845,7 @@ function buildCompactCardHtml(p, dragEnabled){
     body=fileLine+`<div class="cc-error"${codeTitle?` title="${esc(codeTitle)}"`:''}>${esc(known?e.title:(e.description||e.title))}</div>`+stopped;
   } else if(busy){
     const paused=p.state==="paused";
-    const remaining=fmtRemaining(p.elapsed,p.progress);
+    const remaining=fmtRowRemaining(p);
     body=fileLine+
       `<div class="cc-headline${paused?' cc-paused':''}">${part(compactLineHtml("fleet.compact.left",{time:`<span class="cc-big" data-live="remaining">${esc(remaining)}</span>`}),missing(remaining),"cc-lead")}<span class="cc-big cc-pct" data-live="pct">${pct}%</span></div>`+
       `<div class="prog-track cc-track${paused?' amber':''}"><div class="prog-fill ${paused?'amber':'cyan'}" data-live="bar" style="width:${pct}%;animation-delay:-${(Date.now()/1000%8).toFixed(2)}s"></div></div>`+
@@ -8047,7 +8390,7 @@ function listHeadHtml(){
 // renderFleetListRows), so ticking it does not make the next poll rewrite
 // the cell and drop focus off it.
 function listRowCellsHtml(p){
-  const {statusColor, statusTxt}=statusColorText(p);
+  const {statusColor, statusTxt, statusTitle}=statusColorText(p);
   const busy=p.online&&(p.state==="printing"||p.state==="paused");
   const maintMode=p.state==="maintenance";
   const canSend=p.online&&SELECTED&&!busy&&!maintMode;
@@ -8067,7 +8410,7 @@ function listRowCellsHtml(p){
   // finish time to report — idle/error/cancelled rows already say so via
   // the 0% (or frozen %) above; a "—" placeholder there just adds noise.
   const progressMeta = p.state==='complete' ? fmtFinishedTime(p.completedAt)
-    : (p.state==='printing'||p.state==='paused') ? fmtRemaining(p.elapsed,p.progress)
+    : (p.state==='printing'||p.state==='paused') ? fmtRowRemaining(p)
     : '';
   const progressCell=pct!=null
     ? `<div class="list-progress">`+
@@ -8095,7 +8438,7 @@ function listRowCellsHtml(p){
           ? `<button class="btn-chip icon-only" ${canAct()?"":"disabled"} data-ctl="${p.id}" data-act="resume" title="${esc(t("printer.action_resume"))}"><img src="/print-icon.svg" alt=""></button>`
           : `<button class="btn-chip icon-only" ${canAct()?"":"disabled"} data-ctl="${p.id}" data-act="pause" title="${esc(t("printer.action_pause"))}"><img src="/pause-icon.svg" alt=""></button>`)
       + `<button class="btn-chip icon-only danger" ${canAct()?"":"disabled"} data-ctl="${p.id}" data-act="cancel" title="${esc(t("common.cancel"))}"><img src="/stop-icon.svg" alt=""></button>`
-      + `<button class="btn-chip icon-only danger" ${canAct()&&!estopUnsupported(p)?"":"disabled"} data-estop="${p.id}" title="${esc(estopUnsupported(p)?t("printer.action_estop_unsupported_title"):t("printer.action_estop_title"))}"><img src="/estop-icon.svg" alt=""></button>`
+      + `<button class="btn-chip icon-only danger" ${canAct()&&!estopUnsupported(p)?"":"disabled"} data-estop="${p.id}" title="${esc(estopUnsupported(p)?t("printer.action_estop_unavailable_title"):t("printer.action_estop_title"))}"><img src="/estop-icon.svg" alt=""></button>`
     // The cards' order (owner, 2026-11-27): the main action first. A row has no Reprint.
     : `<button class="btn-chip icon-only" ${sendBtnAttrs(p,true,p.online&&!busy&&!maintMode&&canAct())} data-id="${p.id}" data-start="1" title="${maintMode?esc(t("printer.action_maintenance_mode_title")):SELECTED?esc(t("printer.action_print_title_selected")):esc(t("printer.action_print_title_pick"))}"><img src="/print-icon.svg" alt=""></button>`
       + `<button class="btn-chip icon-only" ${sendBtnAttrs(p,false,canSend&&canAct())} data-id="${p.id}" data-start="0" title="${maintMode?esc(t("printer.action_maintenance_mode_title")):esc(t("printer.action_upload_title"))}"><img src="/upload-file.svg" alt=""></button>`
@@ -8110,7 +8453,7 @@ function listRowCellsHtml(p){
     // repeat the badge. ctl() and the E-Stop/Cancel dialogs write into this
     // element directly (#pst-<id>); it stays while the cell's HTML doesn't
     // change, as a reused card's does.
-    `<span class="status-badge" style="--status-color:${statusColor}">${statusTxt}</span>`+compactCardStatusHtml(p),
+    `<span class="status-badge"${statusTitle?` title="${esc(statusTitle)}"`:''} style="--status-color:${statusColor}">${esc(statusTxt)}</span>`+compactCardStatusHtml(p),
     p.capabilities?.camera?`<button class="pill-btn pill-btn-sm list-status-cam" data-snap="${p.id}" title="${esc(t("fleet.list.view_camera_title",{name:p.name}))}"><img src="/camera-pill.svg" alt="${esc(t("printer.action_camera"))}"></button>`:'',
     progressCell,
     layersCell,
@@ -8379,7 +8722,15 @@ async function printQueuedFile(printerId, filename, prefs, {loaded=true}={}){
   try{
     // loaded: this is the card's Loaded file; the server refuses it unless the
     // printer still has it (§37 P5).
-    const r=await postJSON("/api/printfile",{printer:printerId,filename,map:{},prefs,loaded});
+    // The toolhead choice: what the card's picker shows, when the file selected
+    // in SnapCon is this Loaded file. The server then uses it in place of the
+    // choice kept with the file from its upload. This used to send none, so a
+    // change made in the picker after the upload went nowhere and the print
+    // used the toolheads chosen at upload. With another file selected, or
+    // none, the picker is not about this file: none is sent and the kept
+    // choice applies, as before. The two are matched by name only.
+    const map=(loaded&&selectedIsFile(filename))?pickerMap(printerId, filename):{};
+    const r=await postJSON("/api/printfile",{printer:printerId,filename,map,prefs,loaded});
     const d=await r.json(); if(!r.ok||d.error) throw new Error(d.error||("HTTP "+r.status));
     ok=await pollJob(d.jobId, st, true, d.mapped||0, null, null, prefs, printerId);
     // pollJob writes its own generic completion text. This path had its own
@@ -8419,16 +8770,83 @@ const QP_OPT_DEFS=[
   { key:"autoLevel", cap:"autoLevel", labelKey:"fleet.modal.quickprint.opt_autolevel_label", descKey:"fleet.modal.quickprint.opt_autolevel_desc" }
 ];
 // QP_LOADED: the 'queued' file is the card's Loaded file, not a Reprint (§37 P5).
-let QP_PRINTER=null, QP_MODE=null, QP_QUEUED_NAME=null, QP_LOADED=true, QP_PREFS={}, QP_EXT_SELECTED=new Set();
+// QP_ASK_OPTIONS: this dialog asks for the print options (printOptionsAsked).
+// False when it was opened for the toolhead picker alone.
+let QP_PRINTER=null, QP_MODE=null, QP_QUEUED_NAME=null, QP_LOADED=true, QP_PREFS={}, QP_EXT_SELECTED=new Set(), QP_ASK_OPTIONS=false;
 
 function printerSupportsAnyPrintOpt(p){
   return !!(p && p.capabilities && QP_OPT_DEFS.some(o=>p.capabilities[o.cap]));
 }
 
+// Whether Print asks for this printer's print options first: "Force default
+// behavior" is off for it (Settings > Printers) and it has an option to ask.
+function printOptionsAsked(p){
+  return !!p && p.forceDefaults===false && printerSupportsAnyPrintOpt(p);
+}
+// Whether the card shows the toolhead picker itself. The Full card does.
+// Compact and List draw none, and Camera hides it (body.camview .cmap).
+function cardShowsPicker(){ return VIEW_MODE==='regular'; }
+// The toolhead picker the print options dialog shows for a Print: the card's
+// own rows (toolheadPickerHtml), where the card shows none. "" in Full view,
+// and where the picker would not be about this print: a printer that cannot
+// start one now, a Loaded file that is not the file selected in SnapCon (the
+// picker's colours are the selected file's), a Reprint (it sends no choice).
+function dialogPickerHtml(p, mode, queuedName, loaded){
+  if(!p || cardShowsPicker()) return "";
+  if(mode==='queued' && !(loaded && selectedIsFile(queuedName))) return "";
+  // As the card decides it (buildCardHtml's canSend).
+  const busy=p.online && (p.state==="printing"||p.state==="paused");
+  const canSend=!!(p.online && SELECTED && !busy && p.state!=="maintenance");
+  return toolheadPickerHtml(p, canSend);
+}
+// Whether Print opens the print options dialog first: to ask for the options
+// (as always), or because a toolhead choice applies and the card shows no
+// picker (owner, 2026-12-12: a card with no picker gets it in the dialog). The
+// second holds for every printer, also one with "Force default behavior" on or
+// with no print option at all: the dialog then shows the picker alone. Before,
+// Compact and List sent no choice and Camera sent a suggestion nobody saw.
+function printNeedsDialog(p, mode, queuedName, loaded){
+  return printOptionsAsked(p) || dialogPickerHtml(p, mode, queuedName, loaded).includes('class="cmaprow"');
+}
+// The dialog's picker (see dialogPickerHtml). Drawn when the dialog opens and
+// after each pick.
+function renderQuickPrintPicker(){
+  const p=FLEET.find(f=>f.id===QP_PRINTER);
+  $("qpPicker").innerHTML=p ? dialogPickerHtml(p, QP_MODE, QP_QUEUED_NAME, QP_LOADED) : "";
+}
+// A square of the dialog's picker was clicked: that toolhead for that colour,
+// in the one state the card's picker has too (MAPSEL), and drawn again so the
+// material check beside the row follows.
+function quickPrintPick(card, pi, hi){
+  if(String(card)!==String(QP_PRINTER)) return;
+  MAPSEL[card+":"+pi]=hi;
+  renderQuickPrintPicker();
+}
+// What the dialog sends for the print options: what is ticked, where it asked;
+// nothing where it did not, so the printer's own defaults apply exactly as
+// they do for a Print with no dialog.
+function quickPrintPrefs(){
+  if(!QP_ASK_OPTIONS) return undefined;
+  const prefs={...QP_PREFS};
+  if(prefs.flowCalibrate) prefs.flowCalibrateExtruders=[...QP_EXT_SELECTED];
+  return prefs;
+}
+// This printer is waiting for its plate to be confirmed clear after a
+// finished print, and its owner lets SnapCon confirm it for a print (the
+// server's clearPlatePromptForPrint): say that starting one now does. Shown
+// in both dialogs that start a print, the print options dialog and the list
+// of the printer's own files: each has its own Print button, and the server
+// answers the prompt for both.
+function showPlateNotice(el,p){
+  const clears=p.clearPlateOnPrint===true&&p.state==="complete"&&!!(p.capabilities&&p.capabilities.plateClearPrompt);
+  el.style.display=clears?"":"none";
+  el.textContent=clears?t("fleet.modal.quickprint.clears_plate_prompt",{printer:p.name}):"";
+}
 function openQuickPrintModal(printerId, mode, queuedName, {loaded=true}={}){
   const p=FLEET.find(f=>f.id===printerId);
   if(!p) return;
   QP_PRINTER=printerId; QP_MODE=mode; QP_QUEUED_NAME=queuedName||null; QP_LOADED=loaded;
+  QP_ASK_OPTIONS=printOptionsAsked(p);
   QP_PREFS={autoLevel:!!p.autoLevel, flowCalibrate:!!p.flowCalibrate, timelapse:!!p.timelapse};
   // The options ticked when this Loaded file was uploaded show as ticked (TODO §38).
   const qf=p.queuedFile;
@@ -8441,8 +8859,10 @@ function openQuickPrintModal(printerId, mode, queuedName, {loaded=true}={}){
   $("qpSubtitle").textContent=t("fleet.modal.quickprint.subtitle",{printer:p.name});
   $("qpStatus").className="pstatus"; $("qpStatus").textContent="";
   $("qpProgress").style.display="none";
+  showPlateNotice($("qpNotice"),p);
   qpFooter("idle");
   renderQuickPrintOpts();
+  renderQuickPrintPicker();
   $("quickPrintModal").classList.add("show");
 }
 // The dialog's footer: "idle" (Cancel + Start print), "uploading" (one
@@ -8494,7 +8914,8 @@ function closeQuickPrintModal(){
 function renderQuickPrintOpts(){
   const p=FLEET.find(f=>f.id===QP_PRINTER);
   const caps=p&&p.capabilities;
-  $("qpOpts").innerHTML=QP_OPT_DEFS.filter(o=>caps&&caps[o.cap]).map(o=>
+  // No switches where the options are not asked (QP_ASK_OPTIONS).
+  $("qpOpts").innerHTML=QP_OPT_DEFS.filter(o=>QP_ASK_OPTIONS&&caps&&caps[o.cap]).map(o=>
     switchHtml("qpopt-"+o.key, !!QP_PREFS[o.key], t(o.labelKey), t(o.descKey))
   ).join("");
   QP_OPT_DEFS.forEach(o=>{
@@ -8519,7 +8940,7 @@ function renderQuickPrintOpts(){
 function renderQuickPrintExtruders(){
   const p=FLEET.find(f=>f.id===QP_PRINTER);
   const wrap=$("qpExtruderWrap");
-  const supports=!!(p&&p.capabilities&&p.capabilities.flowCalibrationPerExtruder);
+  const supports=QP_ASK_OPTIONS&&!!(p&&p.capabilities&&p.capabilities.flowCalibrationPerExtruder);
   wrap.style.display=supports?"":"none";
   if(!supports) return;
   wrap.classList.toggle("disabled", !QP_PREFS.flowCalibrate);
@@ -8558,15 +8979,14 @@ function renderQuickPrintExtruderFooter(){
 // outright rather than let it quietly do more than the user picked.
 function syncQuickPrintButton(){
   const p=FLEET.find(f=>f.id===QP_PRINTER);
-  const supports=!!(p&&p.capabilities&&p.capabilities.flowCalibrationPerExtruder);
+  const supports=QP_ASK_OPTIONS&&!!(p&&p.capabilities&&p.capabilities.flowCalibrationPerExtruder);
   const blocked=!!(QP_PREFS.flowCalibrate&&supports&&QP_EXT_SELECTED.size===0);
   const btn=$("qpPrint");
   btn.disabled=blocked;
   btn.title=blocked?t("fleet.modal.quickprint.blocked_title"):"";
 }
 async function doQuickPrint(){
-  const prefs={...QP_PREFS};
-  if(prefs.flowCalibrate) prefs.flowCalibrateExtruders=[...QP_EXT_SELECTED];
+  const prefs=quickPrintPrefs();
   const printer=QP_PRINTER, mode=QP_MODE, name=QP_QUEUED_NAME, loaded=QP_LOADED;
   const btn=$("qpPrint");
   btn.disabled=true;
@@ -8677,13 +9097,13 @@ function wireFleetCardEvents(){
       // happens to be selected in SnapCon's own file manager, which would
       // otherwise silently replace it.
       if(start&&qf&&qf.status==='ready'){
-        if(p.forceDefaults===false&&printerSupportsAnyPrintOpt(p)) openQuickPrintModal(id,'queued',qf.name);
+        if(printNeedsDialog(p,'queued',qf.name,true)) openQuickPrintModal(id,'queued',qf.name);
         else printQueuedFile(id, qf.name);
         return;
       }
       // Print with no file selected in SnapCon: offer the printer's own files.
       if(start&&!SELECTED){ openPrinterFiles(id); return; }
-      if(start&&p.forceDefaults===false&&printerSupportsAnyPrintOpt(p)){ openQuickPrintModal(id,'push'); return; }
+      if(start&&printNeedsDialog(p,'push')){ openQuickPrintModal(id,'push'); return; }
       pushTo(id, start);
       return;
     }
@@ -8741,6 +9161,9 @@ function wireFleetCardEvents(){
     if(thumbEl&&(e.key==="Enter"||e.key===" ")){ e.preventDefault(); openThumb(parseInt(thumbEl.dataset.thumb,10)); }
   });
   wrap.addEventListener("change", e=>{
+    // A pull-down of a card's toolhead picker (headSelectHtml).
+    const hp=e.target.closest("select.hp-select");
+    if(hp){ headSelectChanged(hp); return; }
     const chk=e.target.closest(".cam-chk");
     if(!chk) return;
     const id=parseInt(chk.dataset.camsel,10);
@@ -8849,8 +9272,10 @@ let PUSHES=0;
 async function pushTo(printer, start, extraUI, prefs, onProgress, plate, resend){
   if(!SELECTED && !resend){ return false; }
   const file=resend ? resend.file : SELECTED;
-  const map=resend ? { ...resend.map } : {};
-  if(!resend && ALLOW_MAPPING) neededColorsOrSlot().forEach(n=>{ const v=MAPSEL[printer+":"+n.i]; if(v!==undefined) map[n.i]=parseInt(v,10); });
+  // What the picker shows, and only where the printer follows a choice for this
+  // file: one remembered from another file must not ride along with a file it
+  // means nothing for (pickerMap).
+  const map=resend ? { ...resend.map } : pickerMap(printer, file);
   const mapped=Object.keys(map).length;
   // Same reason as printQueuedFile: the card holding this line is rebuilt when
   // the job's phase badge clears, so the message has to live in the store the
@@ -9283,6 +9708,10 @@ function sendPlatePickerHtml(){
 function sendIssuesFor(p){
   const bambu3mf=!!(MAP&&p&&p.capabilities&&Array.isArray(p.capabilities.fileTypes)&&p.capabilities.fileTypes.includes("3mf")&&/\.3mf$/i.test(SELECTED||""));
   const issues=bambu3mf ? bambuSendIssues(MAP,p) : [];
+  // A project that was never sliced has nothing to print, whatever the printer
+  // (the Bambu checks above already say so for theirs). Only known for a file
+  // SnapCon can look inside.
+  if(!bambu3mf&&MAP&&MAP.notSliced) issues.push({ level:"error", text:t("fleet.send.issue_not_sliced") });
   // Same brand, different model: a warning, never a refusal. The Bambu checks
   // above already compare models their own way, so they are not told twice.
   const fid=fileIdentity();
@@ -9555,7 +9984,7 @@ async function doEstop(printerId){
       `<div class="hc-panel-file" title="${esc(p.filename||"")}">${esc(p.filename||"")}</div>`+
       `<div class="hc-panel-pct">${pct}%</div>`+
       `<div class="prog-track red"><div class="prog-fill red" style="width:${pct}%"></div></div>`+
-      `<div class="hc-panel-times">${esc(t("fleet.estop.progress_line",{elapsed:fmtDuration(p.elapsed),remaining:fmtRemaining(p.elapsed,p.progress)}))}</div>`;
+      `<div class="hc-panel-times">${esc(t("fleet.estop.progress_line",{elapsed:fmtDuration(p.elapsed),remaining:fmtRowRemaining(p)}))}</div>`;
   }
   const st=$("pst-"+printerId);
   openHoldConfirmDialog({
@@ -9619,7 +10048,7 @@ async function doCancelPrint(printerId){
       `<div class="hc-stat-sep"></div>`+
       `<div class="hc-stat center"><span class="hc-stat-label">${esc(t("fleet.progress.filament_label"))}</span><span class="hc-stat-val">${esc(filM)}</span></div>`+
       `<div class="hc-stat-sep"></div>`+
-      `<div class="hc-stat end"><span class="hc-stat-label">${esc(t("fleet.progress.remaining_label"))}</span><span class="hc-stat-val">${esc(fmtRemaining(p&&p.elapsed,p&&p.progress))}</span></div>`+
+      `<div class="hc-stat end"><span class="hc-stat-label">${esc(t("fleet.progress.remaining_label"))}</span><span class="hc-stat-val">${esc(fmtRowRemaining(p))}</span></div>`+
     `</div>`;
   // Verified against queue/QueueEngine.js's actual onProbeFailedOrCancelled:
   // a printer whose queue believes it's "printing" transitions straight to
@@ -9719,6 +10148,7 @@ function openPrinterFiles(printerId){
   PFILE_PREFS={autoLevel:!!p.autoLevel, flowCalibrate:!!p.flowCalibrate, timelapse:!!p.timelapse};
   renderPfileOpts();
   $("pfiletitle").textContent=t("fleet.modal.pfile.title",{printer:p.name});
+  showPlateNotice($("pfileNotice"),p);
   $("pfileSearch").value="";
   $("pfileinfo").innerHTML="";
   $("pfilelist").innerHTML=`<div class="browse-empty">${esc(t("fleet.modal.pfile.loading"))}</div>`;
@@ -9809,7 +10239,7 @@ async function loadPfileMeta(file){
     if(meta.error) throw new Error(meta.error);
     PFILE_META=meta;
     const p=FLEET.find(f=>f.id===PFILE_PRINTER);
-    PFILE_MAP=defaultMapping(meta.palette.filter(s=>s.used), (p&&p.heads)||[]);
+    PFILE_MAP=headMappingApplies(p, file)?pfileDefaultMap(p, meta.palette.filter(s=>s.used)):{};
     renderPfileInfo();
     renderPfileList();
     renderPfileMap();
@@ -9817,11 +10247,38 @@ async function loadPfileMeta(file){
     if(PFILE_SELECTED===file) $("pfilemap").innerHTML='<div class="browse-empty" style="color:var(--bad)">'+esc(e.message)+'</div>';
   }
 }
+// What the picker in the list of a printer's own files offers. More than four
+// that can be printed from: all of them, as a pull-down for each colour, as on
+// the card (a P3C's seven lanes; four squares cut it at lane 4). Otherwise the
+// printer's first four as squares, as this dialog has always drawn them.
+function pfileHeads(p){
+  const heads=(p&&p.heads)||[];
+  const can=heads.map((h,i)=>({hi:i,h})).filter(x=>!(x.h&&x.h.mappable===false));
+  return can.length>4 ? {wide:true, allHeads:can} : {wide:false, allHeads:Array.from({length:4},(_,i)=>({hi:i,h:heads[i]||null}))};
+}
+// Its first choice: SnapCon's suggestion by colour. With more than four
+// offered, as on the card: never one that cannot be printed from, and no
+// colour started on a lane that is empty.
+function pfileDefaultMap(p, need){
+  const heads=(p&&p.heads)||[];
+  if(!pfileHeads(p).wide) return defaultMapping(need, heads);
+  const map=defaultMapping(need, heads.map(h=>(h&&h.mappable===false)?null:h));
+  for(const n of need){ const h=heads[map[n.i]]; if(!(h&&h.loaded)) delete map[n.i]; }
+  return map;
+}
+// A pull-down of that picker was changed: that lane for that colour, in this
+// dialog's own state (the card's picker keeps its own).
+function pfileSelectChanged(sel){
+  PFILE_MAP[parseInt(sel.dataset.pi,10)]=parseInt(sel.value,10);
+  headSelectShow(sel);
+}
 function renderPfileMap(){
   const wrap=$("pfilemap");
   const p=FLEET.find(f=>f.id===PFILE_PRINTER);
   if(!PFILE_META||!ALLOW_MAPPING||!p?.capabilities?.headMapping){ wrap.innerHTML=""; return; }
-  const allHeads=Array.from({length:4},(_,i)=>{ const h=(p&&p.heads&&p.heads[i])||null; return {hi:i,h}; });
+  // The printer maps toolheads, but not for this kind of file (headMappingApplies).
+  if(!headMappingApplies(p, PFILE_SELECTED)){ wrap.innerHTML=`<div class="settings-help">${esc(t("fleet.card.map_by_number_note"))}</div>`; return; }
+  const {wide, allHeads}=pfileHeads(p);
   if(!allHeads.some(x=>x.h&&x.h.loaded)){ wrap.innerHTML=`<div class="browse-empty">${esc(t("fleet.modal.pfile.no_filament_loaded"))}</div>`; return; }
   // A single-material file (or a connector, like the AD5X, whose per-color
   // metadata only exists for multi-material jobs) reports an empty palette —
@@ -9831,7 +10288,7 @@ function renderPfileMap(){
   const need=paletteNeed.length?paletteNeed:[{i:0,hex:null,type:'',wt:''}];
   const rows=need.map(n=>{
     const chosen=PFILE_MAP[n.i]!==undefined?String(PFILE_MAP[n.i]):"";
-    const hbtns=allHeads.map(({hi,h})=>{
+    const hbtns=wide?"":allHeads.map(({hi,h})=>{
       const loaded=!!(h&&h.loaded);
       const isSel=chosen!==""&&chosen===String(hi);
       const bg=esc(loaded?(h.hex||'#3a3f49'):'#2a2d36');
@@ -9842,11 +10299,11 @@ function renderPfileMap(){
     }).join("");
     const info=[n.type, n.wt?Math.ceil(parseFloat(n.wt))+'g':''].filter(Boolean).join(', ');
     const fDark=needsDarkText(n.hex);
-    const assignedHpf=chosen!==""?allHeads[parseInt(chosen)]?.h:null;
+    const assignedHpf=chosen!==""?allHeads.find(x=>String(x.hi)===chosen)?.h:null;
     const matMismatchPf=!!(n.type&&assignedHpf?.material&&n.type.trim().toLowerCase()!==assignedHpf.material.trim().toLowerCase());
     return `<div class="cmaprow">` +
            `<div class="fsq${fDark?' light-bg':''}" style="background:${esc(n.hex||'#3a3f49')}"><span class="fsq-t">T${n.i+1}</span>${info?`<span class="fsq-info">${esc(info)}</span>`:''}</div>` +
-           `<span class="arrow">${matMismatchPf?'❌':'➜'}</span><div class="head-btns">${hbtns}</div></div>`;
+           `<span class="arrow">${matMismatchPf?'❌':'➜'}</span>${wide?headSelectHtml(p,n,allHeads,chosen):`<div class="head-btns">${hbtns}</div>`}</div>`;
   }).join("");
   wrap.innerHTML=`<div class="cmap"><div class="cmaphdr-row"><span class="cmaphdr">${esc(t("fleet.card.model_color_header"))}</span><span class="cmaphdr">${esc(t("fleet.card.printer_toolheads_header"))}</span></div>${rows}</div>`;
   wrap.querySelectorAll(".hs-sq").forEach(b=>{
@@ -9855,6 +10312,7 @@ function renderPfileMap(){
       renderPfileMap();
     });
   });
+  wrap.querySelectorAll("select.hp-select").forEach(sel=>sel.addEventListener("change",()=>pfileSelectChanged(sel)));
 }
 async function doPrintFile(){
   if(PFILE_PRINTER===null||!PFILE_SELECTED) return;
@@ -9862,7 +10320,7 @@ async function doPrintFile(){
   st.textContent=t("fleet.queued.starting_print_status");
   $("pfilego").disabled=true;
   try{
-    const r=await postJSON("/api/printfile",{printer:PFILE_PRINTER,filename:PFILE_SELECTED,map:ALLOW_MAPPING?PFILE_MAP:{},prefs:PFILE_PREFS});
+    const r=await postJSON("/api/printfile",{printer:PFILE_PRINTER,filename:PFILE_SELECTED,map:(ALLOW_MAPPING&&headMappingApplies(FLEET.find(f=>f.id===PFILE_PRINTER), PFILE_SELECTED))?PFILE_MAP:{},prefs:PFILE_PREFS});
     const d=await r.json(); if(!r.ok||d.error) throw new Error(d.error||("HTTP "+r.status));
     // Same job-based contract as printQueuedFile: the modal must not close on
     // the 200, or it would hide a mapping/start failure that lands seconds or
@@ -10266,6 +10724,16 @@ function nameForHex(hex){
   const m=SPOOL_COLOR_PALETTE.find(c=>c.hex.toUpperCase()===hex.toUpperCase());
   return m?m.name:null;
 }
+// A word for any colour: the nearest of SnapCon's own colour names (the one it
+// is, where it is one of them). "" for no colour. An approximation for a list
+// that cannot show colours (headSelectHtml): "Copper" for #AE835B. Never shown
+// as something the printer said, and never where the colour itself can be.
+function nearestColorName(hex){
+  if(!/^#[0-9a-f]{6}$/i.test(String(hex||""))) return "";
+  let best=null, bestDist=Infinity;
+  for(const c of SPOOL_COLOR_PALETTE){ const d=colorDist(hex,c.hex); if(d<bestDist){ bestDist=d; best=c; } }
+  return best?best.name:"";
+}
 
 // Small inline glyphs, currentColor-based, matching the QUEUE_OFFLINE_ICON
 // convention already used elsewhere — decorative alongside text that already
@@ -10284,12 +10752,22 @@ let SPOOL_MODAL_PRINTER=null, SPOOL_MODAL_EXT=null, SPOOL_MODAL_CURRENT=null, SP
 // them". Apply is enabled by a colour change OR by IDX moving off BASE.
 let SPOOL_MODAL_MATERIALS=null, SPOOL_MODAL_MATERIAL_IDX=-1, SPOOL_MODAL_MATERIAL_BASE=-1, SPOOL_MODAL_MATERIAL_TEXT=null, SPOOL_MODAL_MATERIAL_DEFAULT=-1;
 let UNLOAD_DIALOG_MODE="unload"; // "unload" | "color" — mutually exclusive views sharing one dialog
+let SPOOL_MODAL_COLOR_ONLY=false; // the open dialog's printer cannot unload: colour view only (openUnload)
 
 function openUnload(printerId,ext){
   const p=FLEET.find(f=>f.id===printerId);
   if(!p||!p.online) return;
   const h=(p.heads&&p.heads[ext])||null;
   if(!h||!h.loaded) return; // nothing to unload — empty heads have no click target at all
+  // A printer that can relabel a spool but has no unload command (FlashForge
+  // Creator 5): there is no unload question to ask, so the dialog is its colour
+  // view alone (entered at the end of this function), and Cancel closes it.
+  // Where even that is not on offer — neither capability, or an official spool
+  // whose colour comes from its tag — there is nothing to open.
+  const caps=p.capabilities||{};
+  const colorOnly=!caps.unloadFilament;
+  if(colorOnly&&!(caps.setColor&&!h.official)) return;
+  SPOOL_MODAL_COLOR_ONLY=colorOnly;
 
   SPOOL_MODAL_PRINTER=printerId; SPOOL_MODAL_EXT=ext;
   UNLOAD_DIALOG_MODE="unload";
@@ -10304,7 +10782,10 @@ function openUnload(printerId,ext){
   $("unloadStatus").textContent="";
 
   const currentHex=h.hex?h.hex.toUpperCase():null;
-  const currentName=currentHex&&nameForHex(currentHex);
+  // Named from the printer's own colour list where it has one (AD5X, Creator
+  // 5: its names are that list's), else from SnapCon's general list.
+  const ownColor=currentHex&&Array.isArray(p.colorPalette)?p.colorPalette.find(c=>c&&String(c.hex).toUpperCase()===currentHex):null;
+  const currentName=currentHex&&((ownColor&&ownColor.name)||nameForHex(currentHex));
   $("unloadSwatch").style.background=h.hex||"#383a4a";
 
   // An official Snapmaker RFID spool reports its color from the tag itself —
@@ -10378,12 +10859,15 @@ function openUnload(printerId,ext){
   };
 
   $("unloadmodal").classList.add("show");
+  if(colorOnly) enterColorMode();
 }
 function closeUnload(){ $("unloadmodal").classList.remove("show"); }
 // Cancel is mode-aware: backs out of color mode (discarding any pending pick)
-// rather than closing the whole dialog when a color edit is in progress.
+// rather than closing the whole dialog when a color edit is in progress. On a
+// printer whose dialog is the colour view alone there is nothing to back out
+// to, so Cancel closes it.
 function unloadCancelClicked(){
-  if(UNLOAD_DIALOG_MODE==="color") exitColorMode();
+  if(UNLOAD_DIALOG_MODE==="color"&&!SPOOL_MODAL_COLOR_ONLY) exitColorMode();
   else closeUnload();
 }
 
@@ -10485,16 +10969,20 @@ function materialOptionsHtml(materials,selectedIdx,currentText,{offerKeep=select
       :t("fleet.modal.unload.material_keep_unknown");
     html+=`<option value="-1"${selectedIdx<0?" selected":""}>${esc(label)}</option>`;
   }
+  // Grouped by maker. A printer that stores a material's name and no maker
+  // (FlashForge Creator 5) has no group to name, so its materials are listed
+  // plainly: an optgroup with an empty label shows as a blank line.
   let vendor=null;
   (materials||[]).forEach((m,i)=>{
-    if(m.vendor!==vendor){
-      if(vendor!==null) html+="</optgroup>";
-      html+=`<optgroup label="${esc(m.vendor)}">`;
-      vendor=m.vendor;
+    const v=m.vendor||"";
+    if(v!==vendor){
+      if(vendor) html+="</optgroup>";
+      if(v) html+=`<optgroup label="${esc(v)}">`;
+      vendor=v;
     }
     html+=`<option value="${i}"${i===selectedIdx?" selected":""}>${esc(materialLabel(m))}</option>`;
   });
-  if(vendor!==null) html+="</optgroup>";
+  if(vendor) html+="</optgroup>";
   return html;
 }
 
@@ -10552,6 +11040,12 @@ function renderUnloadMaterial(){
   if(!SPOOL_MODAL_MATERIALS){ row.style.display="none"; return; }
   row.style.display="";
   $("unloadMaterialSelect").innerHTML=materialOptionsHtml(SPOOL_MODAL_MATERIALS,SPOOL_MODAL_MATERIAL_IDX,SPOOL_MODAL_MATERIAL_TEXT,{offerKeep:SPOOL_MODAL_MATERIAL_BASE<0});
+  // The note under the list describes a table of tuned settings (the U1's: not
+  // its touchscreen's list, and a change resets flow calibration). A printer
+  // whose list is simply what its own screen offers says so
+  // (capabilities.materialsFromScreenList) and is not given that note.
+  const p=FLEET.find(f=>f.id===SPOOL_MODAL_PRINTER);
+  $("unloadMaterialHelper").style.display=(p&&p.capabilities&&p.capabilities.materialsFromScreenList)?"none":"";
 }
 function materialSelectChanged(){
   SPOOL_MODAL_MATERIAL_IDX=parseInt($("unloadMaterialSelect").value,10);
@@ -11737,6 +12231,25 @@ const NOTIF_TEST_ERROR_KEYS={
   invalid_topic:"settings.notif.test_error_invalid_topic",
   missing_webhook_url:"settings.notif.test_error_missing_webhook_url"
 };
+// The Telegram box's delivery line: printer notifications sent and failed
+// since SnapCon started (GET /api/notify-stats; counted in memory, so it
+// starts again with every start). Hidden when there is nothing to say: not
+// an Admin, or a server that does not have the route yet.
+async function loadNotifyStats(){
+  const el=$("ntfTelegramStats"); if(!el) return;
+  let d=null;
+  if(isAdmin()){ try{ const r=await fetch("/api/notify-stats"); if(r.ok) d=await r.json(); }catch{} }
+  if(!d||!d.since){ el.hidden=true; el.textContent=""; return; }
+  const c=(d.providers&&d.providers.telegram)||{sent:0,failed:0}, total=c.sent+c.failed, since=fmtUpdateTime(d.since);
+  let text;
+  if(!total) text=t("settings.notif.stats_none",{since});
+  else{
+    const rate=Math.round(c.failed/total*1000)/10;
+    text=t("settings.notif.stats_line",{since,sent:c.sent,failed:c.failed,rate});
+    if(c.failed&&c.lastFailureAt) text+=" "+t("settings.notif.stats_last_failure",{when:fmtUpdateTime(c.lastFailureAt),reason:c.lastFailure||""});
+  }
+  el.textContent=text; el.hidden=false;
+}
 async function sendProviderTest(provider,btnId,statusId){
   const st=$(statusId), btn=$(btnId);
   st.className="pstatus work"; st.textContent=t("settings.notif.sending_test");
@@ -13055,6 +13568,8 @@ function showSetTab(name){
     discardSettingsTab(current);
   }
   document.querySelectorAll(".set-tab").forEach(b=>b.classList.toggle("active", b.dataset.tab===name));
+  // On a phone the tabs scroll sideways in their strip: show the chosen one.
+  document.querySelector(".set-tab.active")?.scrollIntoView({ block:"nearest", inline:"nearest" });
   document.querySelectorAll(".set-panel").forEach(p=>{ p.style.display = p.id==="tab-"+name ? "" : "none"; });
   // A registered tab (currently just General) shows its own sticky dirty
   // footer instead of the shared always-visible Save row. Remote Access and
@@ -13065,7 +13580,7 @@ function showSetTab(name){
   if($("globalSaveRow")) $("globalSaveRow").style.display=(SETTINGS_TAB_TRACKERS[name]||name==="remote"||name==="logs"||name==="queue"||name==="firmware"||name==="library")?"none":"";
   // Library locations change status on their own (a share goes offline); poll
   // only while the tab is visible, like Remote Access below.
-  if(name==="prefs") syncPaxxCard();
+  if(name==="prefs"){ syncPaxxCard(); syncPhoneCard(); }
   if(name==="library"){ loadLibrarySettings(); if(!LIB_POLL_TIMER) LIB_POLL_TIMER=setInterval(()=>loadLibrarySettings(true), 5000); }
   else if(LIB_POLL_TIMER){ clearInterval(LIB_POLL_TIMER); LIB_POLL_TIMER=null; }
   // Remote Access has its own live status poller — only run it while its tab
@@ -13074,6 +13589,7 @@ function showSetTab(name){
   if(name==="remote"){ loadRemoteAccessStatus(); if(!RA_POLL_TIMER) RA_POLL_TIMER=setInterval(loadRemoteAccessStatus, 4000); }
   else if(RA_POLL_TIMER){ clearInterval(RA_POLL_TIMER); RA_POLL_TIMER=null; }
   if(name==="logs") loadAuditLogUI(true);
+  if(name==="notif") loadNotifyStats();
   // The Firmware tab has its own status poller. Entering the tab picks up a
   // deploy already running on the server (it does not belong to this page);
   // leaving stops asking. syncFirmwareDeployButton() runs regardless so the
@@ -13679,8 +14195,10 @@ async function loadConfigUI(){
     // ran earlier in this same function — so launching straight into Print
     // Farm can be trusted; falls back to Regular if the feature's since been
     // turned off without the saved default being updated to match.
-    if($("setDefaultView").value==="printfarm" && QUEUE_MANAGEMENT_ENABLED){ openQueueDashboard(); }
-    else { VIEW_MODE=($("setDefaultView").value==="printfarm")?"regular":$("setDefaultView").value; applyViewMode(); }
+    // A phone that chose its own view opens with that one (launchViewFor).
+    const launch=launchViewFor($("setDefaultView").value);
+    if(launch==="printfarm" && QUEUE_MANAGEMENT_ENABLED){ openQueueDashboard(); }
+    else { VIEW_MODE=(launch==="printfarm")?"regular":launch; applyViewMode(); }
     const nf=c.notifications||{};
     $("ntfEnabled").checked=!!nf.enabled;
     $("ntfEvStart").checked=!!nf.onStart;
@@ -13910,6 +14428,7 @@ function serializeRowForDiff(row){
     timelapse:row.querySelector('[id^="ptimelapse-"]').checked,
     pushNotify:row.querySelector('[id^="ppushnotify-"]').checked,
     forceDefaults:row.querySelector('[id^="pforcedefaults-"]').checked,
+    clearPlateOnPrint:row.querySelector('[id^="pclearplate-"]').checked,
     externalSpool:row.querySelector('[id^="pextspool-"]').checked,
     filamentMode:row.querySelector(".pfilmode").value,
     transport:row.querySelector(".ptransport").value,
@@ -13928,7 +14447,7 @@ function serializeRowForDiff(row){
 // load.
 function renderPrinterRowsFromConfig(){
   $("setPrinters").innerHTML="";
-  PRINTERS_CFG.forEach(p=>addPrinterRow(p.name,p.url,{id:p.id,ip:p.ip,port:p.port,scheme:p.scheme,location:p.location,costKwh:p.costKwh,purchaseDate:p.purchaseDate,autoLevel:p.autoLevel,flowCalibrate:p.flowCalibrate,timelapse:p.timelapse,pushNotify:p.pushNotify,forceDefaults:p.forceDefaults,connector:p.connector,brand:p.brand,filamentMode:p.filamentMode,transport:p.transport,virtualFirmware:p.virtualFirmware,virtualTiming:p.virtualTiming,serial:p.serial,hasVerificationCode:p.hasVerificationCode,hasToken:p.hasToken,tags:p.tags,allowedGroups:p.allowedGroups,printerPoolId:p.printerPoolId}));
+  PRINTERS_CFG.forEach(p=>addPrinterRow(p.name,p.url,{id:p.id,ip:p.ip,port:p.port,scheme:p.scheme,location:p.location,costKwh:p.costKwh,purchaseDate:p.purchaseDate,autoLevel:p.autoLevel,flowCalibrate:p.flowCalibrate,timelapse:p.timelapse,pushNotify:p.pushNotify,forceDefaults:p.forceDefaults,clearPlateOnPrint:p.clearPlateOnPrint,connector:p.connector,brand:p.brand,filamentMode:p.filamentMode,transport:p.transport,virtualFirmware:p.virtualFirmware,virtualTiming:p.virtualTiming,serial:p.serial,hasVerificationCode:p.hasVerificationCode,hasToken:p.hasToken,tags:p.tags,allowedGroups:p.allowedGroups,printerPoolId:p.printerPoolId}));
   baselinePrintersDirty();
 }
 // Settings > Printers shows at most one expanded row: opening one collapses
@@ -14211,6 +14730,9 @@ function addPrinterRow(name,url,opts,autoOpen){
     `<div class="timelapse-wrap" style="margin-bottom:10px">`+
     switchHtml("ptimelapse-"+uid,!!opts.timelapse,t("settings.printers.timelapse_label"),t("settings.printers.timelapse_desc"),false,"settings.printers.timelapse_label","settings.printers.timelapse_desc")+
     `</div>`+
+    `<div class="clearplate-wrap" style="margin-bottom:10px">`+
+    switchHtml("pclearplate-"+uid,opts.clearPlateOnPrint===true,t("settings.printers.clear_plate_on_print_label"),t("settings.printers.clear_plate_on_print_desc"),false,"settings.printers.clear_plate_on_print_label","settings.printers.clear_plate_on_print_desc")+
+    `</div>`+
     `<div class="extspool-wrap" style="margin-bottom:10px">`+
     switchHtml("pextspool-"+uid,opts.externalSpool!==false,t("settings.printers.external_spool_label"),t("settings.printers.external_spool_desc"),false,"settings.printers.external_spool_label","settings.printers.external_spool_desc")+
     `</div>`+
@@ -14236,11 +14758,17 @@ function addPrinterRow(name,url,opts,autoOpen){
   // time checkboxes (pfilemodal), keyed the same way, so a connector that
   // doesn't declare the capability hides (and force-unchecks) the matching
   // Settings switch too, not just the print-time one.
+  // key: the option's name in a saved printer (opts) and in a connector's
+  // printOptionDefaults.
   const PRINTER_PREF_SWITCHES=[
-    {cap:"autoLevel", wrap:".autolevel-wrap", input:'[id^="pautolevel-"]'},
-    {cap:"flowCalibration", wrap:".flowcal-wrap", input:'[id^="pflowcal-"]'},
-    {cap:"timelapse", wrap:".timelapse-wrap", input:'[id^="ptimelapse-"]'}
+    {cap:"autoLevel", key:"autoLevel", wrap:".autolevel-wrap", input:'[id^="pautolevel-"]'},
+    {cap:"flowCalibration", key:"flowCalibrate", wrap:".flowcal-wrap", input:'[id^="pflowcal-"]'},
+    {cap:"timelapse", key:"timelapse", wrap:".timelapse-wrap", input:'[id^="ptimelapse-"]'}
   ].map(s=>({...s, wrapEl:row.querySelector(s.wrap), inputEl:row.querySelector(s.input)}));
+  // Touched by the operator in this row (a change event; setting .checked from
+  // code fires none): from then on the switch is theirs, see
+  // printOptionSwitchChecked.
+  PRINTER_PREF_SWITCHES.forEach(({inputEl})=>inputEl.addEventListener("change",()=>{ inputEl.dataset.touched="1"; }));
   const connectorEl=row.querySelector(".pconnector");
   const modelBadgeEl=row.querySelector(".prow-model-badge");
   connectorEl.value=connType;
@@ -14268,10 +14796,14 @@ function addPrinterRow(name,url,opts,autoOpen){
   vTimingEl.value=opts.virtualTiming==="real"?"real":"fast";
   const syncPrintPrefVisibility=()=>{
     const caps=connectorCaps(connectorEl.value);
-    PRINTER_PREF_SWITCHES.forEach(({cap,wrapEl,inputEl})=>{
+    const onByDefault=(CONNECTOR_TYPES.find(c=>c.type===connectorEl.value)||{}).printOptionDefaults||{};
+    PRINTER_PREF_SWITCHES.forEach(({cap,key,wrapEl,inputEl})=>{
       const supported=!!caps[cap];
       wrapEl.style.display=supported?"":"none";
-      if(!supported) inputEl.checked=false;
+      // Read by gatherPrinters (rowPrintOption): "off" is saved only for a
+      // switch that is shown.
+      inputEl.dataset.offered=supported?"1":"";
+      inputEl.checked=printOptionSwitchChecked(supported, opts[key], !!inputEl.dataset.touched, inputEl.checked, onByDefault[key]);
     });
     // Filament-system mode is a Creality-only config choice (see
     // connectors/creality-klipper.js's getCapabilities), not a fixed
@@ -14309,6 +14841,11 @@ function addPrinterRow(name,url,opts,autoOpen){
     tokenField.style.display=caps.apiToken===false?"none":"";
     // Only a printer that actually has an external spool holder gets the
     // switch that hides its lane.
+    // "Clear the plate prompt when I start a print": only for a printer that
+    // has such a prompt (a FlashForge Creator 5 after a finished print).
+    const hasPrompt=!!caps.plateClearPrompt;
+    row.querySelector(".clearplate-wrap").style.display=hasPrompt?"":"none";
+    if(!hasPrompt) row.querySelector('[id^="pclearplate-"]').checked=false;
     const extWrap=row.querySelector(".extspool-wrap");
     const hasExt=!!caps.externalSpoolOption;
     extWrap.style.display=hasExt?"":"none";
@@ -14486,6 +15023,7 @@ function addPrinterRow(name,url,opts,autoOpen){
       timelapse:row.querySelector('[id^="ptimelapse-"]').checked,
       pushNotify:row.querySelector('[id^="ppushnotify-"]').checked,
       forceDefaults:row.querySelector('[id^="pforcedefaults-"]').checked,
+      clearPlateOnPrint:row.querySelector('[id^="pclearplate-"]').checked,
       connector:connectorEl.value,
       brand:brandEl.value.trim(),
       filamentMode:filModeEl.value,
@@ -14938,6 +15476,31 @@ function groupsChecklistHtml(selected){
   return GROUPS.map(g=>`<label class="checkbox-row" style="display:inline-flex;margin:2px 14px 2px 0"><input type="checkbox" class="pgroups-chk checkbox-input" value="${esc(g.id)}" ${sel.has(g.id)?"checked":""}><span class="checkbox-text"><span class="checkbox-label">${esc(g.name)}</span></span></label>`).join("");
 }
 
+// What a print-option switch in a Settings printer row shows once the row's
+// connector is known (at creation, and when the connector is changed):
+//  - the connector does not offer the option: off (the switch is hidden);
+//  - nothing is saved for this printer and nobody touched the switch in this
+//    row: what a print would get, the connector's own default. Off for every
+//    connector but Bambu Lab, whose auto-level is on unless saved off
+//    (printOptionDefaults; server.js's printOptionDefault);
+//  - otherwise as it stands: the saved value, or what the operator set.
+function printOptionSwitchChecked(offered, saved, touched, current, onByDefault){
+  if(!offered) return false;
+  if(typeof saved!=="boolean" && !touched) return !!onByDefault;
+  return current;
+}
+// One of a row's three print-option switches, as it is sent to be saved: true
+// when on; false when it is shown and off; nothing when the row's connector
+// does not offer it (hidden and unchecked), as it always was. "Off" has to be
+// said: an option that is on by default (a Bambu Lab printer's auto-level)
+// could otherwise never be switched off. The server keeps an "off" only for
+// such an option.
+function rowPrintOption(row, selector){
+  const el=row.querySelector(selector);
+  if(el.checked) return true;
+  return el.dataset.offered==="1"?false:undefined;
+}
+
 function gatherPrinters(){
   return [...$("setPrinters").querySelectorAll(".prow")].map(r=>({
     id:r.dataset.printerId||undefined,
@@ -14952,15 +15515,16 @@ function gatherPrinters(){
     location:r.querySelector(".ploc").value.trim()||undefined,
     costKwh:r.querySelector(".pkwh").value.trim()||undefined,
     purchaseDate:r.querySelector(".pdate").value||undefined,
-    autoLevel:r.querySelector('[id^="pautolevel-"]').checked||undefined,
-    flowCalibrate:r.querySelector('[id^="pflowcal-"]').checked||undefined,
-    timelapse:r.querySelector('[id^="ptimelapse-"]').checked||undefined,
+    autoLevel:rowPrintOption(r,'[id^="pautolevel-"]'),
+    flowCalibrate:rowPrintOption(r,'[id^="pflowcal-"]'),
+    timelapse:rowPrintOption(r,'[id^="ptimelapse-"]'),
     pushNotify:r.querySelector('[id^="ppushnotify-"]').checked||undefined,
     // Real boolean, not the ||undefined pattern above — the server tells
     // "explicitly off" apart from "field never sent" by checking
     // typeof === "boolean", and collapsing false to undefined here would
     // break that (this switch defaults to true, unlike the others).
     forceDefaults:r.querySelector('[id^="pforcedefaults-"]').checked,
+    clearPlateOnPrint:r.querySelector('[id^="pclearplate-"]').checked||undefined,
     // Real boolean like forceDefaults above: the server tells "switched off"
     // from "field never sent" with typeof === "boolean", and this switch also
     // defaults to true.

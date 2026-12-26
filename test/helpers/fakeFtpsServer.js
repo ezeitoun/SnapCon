@@ -8,7 +8,8 @@
 const tls = require("tls");
 
 // refuseStor: answer STOR with 550 before any data moves (what a full disk or a
-// read-only path looks like). cutUploadAfter: accept that many bytes and then
+// read-only path looks like); a text instead of true is the answer given (a
+// P3C with no USB drive in it: "553 Could not create file."). cutUploadAfter: accept that many bytes and then
 // drop the data connection, which is how a truncated file gets onto a printer.
 // endUploadAfter: accept that many bytes and then close the data connection
 // cleanly (TLS close, no reset), keeping what arrived, as a printer that hangs
@@ -64,7 +65,7 @@ function createFakeFtpsServer({ key, cert, accessCode, files = {}, noRest = fals
       }
       if (cmd === "STOR") {
         if (!pasv) return reply("425 Use PASV first");
-        if (refuseStor) { const p = pasv; pasv = null; p.ds.close(); return reply("550 Permission denied"); }
+        if (refuseStor) { const p = pasv; pasv = null; p.ds.close(); return reply(typeof refuseStor === "string" ? refuseStor : "550 Permission denied"); }
         reply("150 Ok to send data");
         const d = await pasv.next();
         const p = pasv; pasv = null;

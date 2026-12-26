@@ -80,7 +80,11 @@ const CAPABILITY_METHOD_MAP = {
 // here rather than inventing a second definition of "idle."
 const IDLE_STATES = ["standby", "complete", "cancelled"];
 
-const SENSITIVE_KEY_RE = /pass|token|secret|key/i;
+// `serial` and `code` are here because a FlashForge or Bambu printer signs in
+// with its serial and its access code (SnapCon's own fields: serial,
+// verificationCode, accessCode). The printer object is printed and saved in
+// the report, and neither belongs in a file.
+const SENSITIVE_KEY_RE = /pass|token|secret|key|code|serial/i;
 const RESULTS_DIR = "connector-test-results";
 const BED_TEMP_MIN = 0;
 const BED_TEMP_MAX = 120; // same hard bound as POST /api/bedtemp in server.js

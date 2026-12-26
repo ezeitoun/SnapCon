@@ -1159,3 +1159,233 @@ Good to know:
 - Tested: the daemon command of step 3, `secret-tool`, and SnapCon's own store code against it, in an
   Ubuntu 24.04 container, including a second start. The service file itself and steps 4 and 6 were
   not run under systemd.
+
+2026.12.0
+
+A new look for everyone, and SnapCon on a phone and on a tablet. A new printer type, the FlashForge
+Creator 5 (experimental), and more for Bambu Lab printers (beta): print options, and the P3C with its
+seven nozzles. Nothing changes in the queue or in your settings and data.
+
+### New additions
+- **SnapCon fits a phone.** The layout follows the width of the screen, so it is the same on an iPhone,
+  an Android phone and a narrow window.
+  - The status filters are one row you swipe sideways, instead of a column that pushed the first
+    printer far down the screen.
+  - List view shows each printer as a small block (name, status and camera; file; progress and layers;
+    filament and actions). It was a ten-column table of which a phone showed three.
+  - Settings: the tabs scroll in their own strip, and a printer's row under Printers shows the whole
+    name.
+  - Buttons, filters and a card's small icons are large enough for a finger, on a phone and on any
+    touch screen; small text on the cards is larger on a phone.
+  - Scrolling the printers comes to rest on a printer instead of anywhere in between.
+- **Settings → View → Phones** (shown on a phone). Kept on that phone:
+  - **View to open with on this phone:** the default view, or Compact, Full, Camera or List, so a phone
+    can open in Compact while the desk opens in Full.
+  - **Scrolling the printers:** Rest on a printer (the default), One printer for each swipe, or Free.
+- **A tablet held upright** shows two columns of printer cards instead of one very wide one.
+- **Add to Home Screen.** On a phone or tablet, adding SnapCon to the home screen gives it its own icon
+  and name. On an iPhone it then opens without the browser's bars; on Android that needs an HTTPS
+  address (Remote Access has one), otherwise the icon opens SnapCon in the browser.
+- **A new look, for everyone.** The design that was offered as "Design refresh (preview)" in
+  Settings → View is now SnapCon's design, with a Day and a Night theme. The switch is gone, and the
+  old look can no longer be chosen.
+  - **Night:** neutral graphite, as in the preview since 2026.11.1.
+  - **Day, new in this release:** a light grey page with white cards, a calm slate-blue Print
+    button, Printing in teal, Complete in green, Idle and Offline in grey. It replaces the preview's
+    cream page and bright indigo.
+  - In both, a status never has a button's colour, and errors keep their red.
+  - Your theme choice (Day or Night) is kept. "Printer card layout" (New or Classic) is a separate
+    setting and is unchanged.
+- **Telegram delivery count.** Settings → Notifications → Telegram shows how many printer notifications
+  were sent and how many failed since SnapCon started, with the time and reason of the last failure.
+  Test messages are not counted, and the count starts again when SnapCon starts.
+- **FlashForge Creator 5 (experimental).** A new printer type, "FlashForge Creator 5 / 5 Pro", for the
+  four-toolhead Creator 5 on its own firmware in LAN-only mode.
+  - **Adding it:** the address has no port. The serial is "SN" followed by the serial on the printer's
+    label (on the label a capital O can look like a zero; with a wrong serial the printer answers
+    "SN is different"). The access code is the id the printer shows on its LAN-only screen.
+  - **Tried on a real Creator 5:** status, its four toolheads with their filament and the one in use,
+    sending a file, the file's picture, setting a toolhead's colour and material, starting a `.3mf`
+    with a toolhead choice, whole prints with auto-level, flow calibration and a time-lapse on,
+    pausing and resuming a print, cancelling a print, clearing the plate, heating the bed and the
+    camera.
+  - **After Resume the card says Paused for up to a minute.** The printer switches its nozzle off
+    while paused. After a resume it goes on reporting "paused" for about 50 seconds, then reheats the
+    nozzle, and prints on about a minute and a half after Resume was pressed.
+  - **It takes no new file while it prints.** A file sent then is refused by the printer ("Printer
+    is busy") and the card says so; the print is not disturbed. Send the file once the print is done.
+  - **No Creator 5 Pro has been tried at all.**
+  - **Colour and material:** click a loaded spool on the printer's card. SnapCon offers the printer's
+    own 24 colours and 23 materials, only while the printer is idle, and reads the toolhead back
+    afterwards, so a change the printer did not keep is reported instead of shown as saved.
+  - **Print options:** auto-level, flow calibration and a time-lapse can be chosen for a print, as on
+    the printer's own screen, with a default for each under Settings → Printers. A whole print ran
+    with auto-level and flow calibration on: it took 26 minutes to reach its first layer, against 8
+    without them. A print started with time-lapse on was recorded by the printer.
+  - **Toolheads are chosen for a `.3mf`, not for a `.gcode`.** The printer follows a toolhead choice
+    only for a sliced `.3mf` (as on its own screen). For a `.gcode` it prints each color on the
+    toolhead of the same number, so SnapCon offers no choice there and says so on the card.
+  - **A sliced `.3mf` from Flash Studio is read like any other file:** its colors, materials, grams
+    per color, print time and picture. A project that was never sliced is marked "Not sliced" and is
+    not sent.
+  - **E-Stop is not available** on this printer: it has no stop command. Use Cancel, or cut its power.
+- **The status badge shows the printer's own word when SnapCon has no badge for it.** A printer that
+  reported a status SnapCon did not know was shown as "Idle": a FlashForge Creator 5 receiving a file
+  ("downloading"), opening a `.3mf` ("unzipping") or on its filament screen ("loading"), and any
+  FlashForge that is "busy". The badge now shows that word, tidied ("Downloading"), on every card and
+  in the list. "Idle" is shown only for a printer that reports it is idle.
+  - The word is the printer's own and is not translated. A long one is cut, with the whole word in
+    the badge's tooltip. A printer that gives no word at all reads "Unknown".
+  - It takes the place of "Loaded" while it lasts, as Printing and Paused do.
+  - The counts and filters at the top are unchanged: such a printer is still counted with the idle
+    ones, as Complete and Cancelled are.
+- **A file is not sent to a FlashForge Creator 5 that would refuse it.** While it holds a finished or
+  a cancelled job, the Creator 5 refuses every new file until its plate is cleared. SnapCon used to
+  upload the file and then show only "The printer refused the file". It now refuses the send at once
+  and says what to do: take the print off, then press Eject on the card or confirm on the printer's
+  screen.
+- **FlashForge Creator 5: "Clear the plate prompt when I start a print".** After a finished print the
+  Creator 5 waits for its plate to be confirmed clear, on its screen or with Eject on its card. A new
+  switch for this printer under Settings → Printers, off by default, lets SnapCon confirm it for you
+  when you start the next print: Print with a file selected, Print of a file already on the printer,
+  or Reprint. SnapCon then answers the prompt, waits until the printer reports it is ready, and sends
+  and starts the job. Until then the card keeps saying Complete.
+  - The printer cannot tell whether the print was taken off. Check the plate before you press Print.
+  - The print options dialog, and the list of the printer's own files, say that starting the print
+    will confirm the plate.
+  - Not for an Upload on its own, not after a cancelled print (press Eject yourself), and never from
+    queue automation.
+  - If the printer does not let the job go, nothing is sent and the card says so.
+  - **Tried on a real Creator 5:** with a finished print held, a print of a file from SnapCon closed
+    the prompt, the printer reported ready within a second, and the file was sent and started. A
+    print of a file already on the printer, and Reprint, take the same step and have not been tried
+    on the printer yet.
+- **When a printer refuses a file, the card shows what the printer said**, for every printer:
+  "The printer refused the file: Printer is busy".
+- **A pull-down in the toolhead picker for printers with more than four choices.** The picker drew one
+  square for each toolhead and showed four at most, so a Bambu Lab P3C's seven lanes, or the eight
+  trays of a printer with two AMS units, could not all be chosen. Where a printer offers more than
+  four, each color of the file now has a pull-down that lists every lane or tray with its number,
+  material and color; the color of the one chosen is shown beside it, and an empty one cannot be
+  chosen. Printers with up to four keep the squares.
+  - The color in the list is the nearest of SnapCon's own color names ("Copper"), so that a lane can
+    be told from the next in a list that cannot show colors on every browser and phone.
+  - A color whose suggested lane is empty starts on no lane ("—"). Choose one before printing: a
+    color left without a lane is sent without one.
+  - The same pull-down is in the list of a printer's own files (Print with no file selected). That
+    dialog had four squares of its own, so lanes 5 to 7 of a P3C could not be chosen there.
+- **The toolhead picker is in the print options dialog where the card has none.** Only the Full card
+  shows the toolhead picker. From Compact and List view, Print went out with no toolhead choice, so the
+  printer used the toolheads the file was sliced for; from Camera view it went out with SnapCon's
+  suggestion, which the card does not show there. In those three views Print now opens the print
+  options dialog with the picker in it, starting from SnapCon's suggestion, or from the choice saved
+  with a Loaded file. What it shows is what is sent, and it is the same choice the Full card shows.
+  - It opens for every printer that follows a toolhead choice for the file, also one with **Force
+    default behavior** on, or with no print option at all: the dialog then shows the picker alone, and
+    the print options stay the printer's own.
+  - Nothing changes in Full view, or where no choice applies: toolhead mapping switched off in
+    Settings, a printer that follows none, a plain `.gcode` on a FlashForge Creator 5.
+  - Not covered: Reprint, a Loaded file that is not the file selected (the choice saved with it
+    applies), and sending to several printers at once from the Send dialog.
+- **The toolhead picker starts from the choice saved with a Loaded file.** When the file you select is
+  the file already loaded on a printer, the picker on that card now shows the toolheads chosen when
+  the file was sent, where it used to show SnapCon's suggestion again, which Print then sent. What
+  you change in the picker afterwards is kept, and is what Print sends. A saved toolhead that is
+  empty now is replaced by the suggestion.
+- **Bambu Lab (beta): print options.** Auto-level, flow calibration and a time-lapse can now be chosen
+  for a print on a Bambu Lab printer, with a default for each under Settings → Printers, as on a U1.
+  - **Auto-level is on unless you switch it off.** Until now every print SnapCon started on a Bambu
+    printer leveled the bed, and a printer you have not changed keeps doing so: its switch under
+    Settings → Printers shows on. Flow calibration and time-lapse are off unless you switch them on.
+  - **In the Send dialog the three options start off, as for every printer,** and what the dialog
+    shows is what is sent: a print started from there levels the bed only when Auto-level is ticked.
+  - **They apply to a sliced `.3mf`.** A plain `.gcode` is started by its name alone and takes none of
+    them.
+  - **Seen on a real P3C:** a print started with auto-level and flow calibration on ran a
+    bed-leveling step and an extrusion-calibration step before its first layer (about 23 minutes from
+    the start to the first layer). **Not tried yet:** time-lapse switched on, and a print with
+    auto-level or flow calibration switched off, to see the steps left out.
+- **Bambu Lab P3C (beta): the card shows its seven nozzles.** A P3C has one toolhead that swaps between
+  seven nozzles, each with its own filament. Its card now shows seven lanes, 1 to 7, with each one's
+  color and material, marks the lane in use and follows the swaps, and reads the hotend from the nozzle
+  that is mounted. Before, it showed seven empty lanes and a wrong temperature.
+  - **Read from a real P3C while it printed.** Pausing a print has not been tried on this model yet.
+  - **A lane can be chosen for each color of a file, and the print started from SnapCon.** The P3C
+    reads the choice as its filament unit and the lane, which SnapCon now sends. Tried on a real P3C
+    with two starts that were stopped while the printer prepared: it reported the lanes chosen, and
+    the stop cancelled the job. A print then started from SnapCon, with a lane for each color and one
+    color of the file not used, printed from the lanes chosen and finished, twelve and a half hours
+    after it was started.
+  - **An empty lane is shown empty, in its place.** Seen on two P3C printers: one with two of its
+    seven lanes empty, one with all seven. The second showed no filament row at all; it now shows
+    seven empty places.
+  - **Its filament is drawn as a row of spools.** On the Compact and the Full card, a printer that
+    swaps nozzles shows one spool per nozzle in two staggered rows (even numbers above, odd below),
+    each with its number and material, a thin line in the filament's color down to a small nozzle, and
+    the one in use marked. The card is no taller than the others in Full view, and shorter than before
+    in Compact. It adapts to the number of nozzles the printer reports (seven on a P3C). Other printers
+    keep their lanes.
+  - **Its camera works.** The P3C does not send its full certificate chain on the camera port, so the
+    camera was refused; SnapCon now carries the missing certificate, which Bambu's own root signed.
+  - **It needs a USB drive in it for files and pictures.** Without one the P3C refuses a file sent
+    from SnapCon (error 553) and lists no files over the network, so a job has no picture. With a USB
+    drive in the printer, files from SnapCon are accepted, and the picture of a job whose file is on
+    the drive is shown. Whether a job sent from Bambu's own software gets its picture has not been
+    checked. A file refused this way now says on the card to check for a USB drive or a memory card.
+  - Other Bambu Lab printers are read exactly as before.
+
+### Fixes
+- A firmware update that SnapCon refuses for a printer (custom firmware, a print in progress, an image
+  for another model) is now written to the Logs tab, with who asked and why. Before, it showed only in
+  the Firmware tab for a while.
+- Two printers saved without an address, or with the same address, no longer mix up their print
+  started, completed and failed entries and notifications.
+- On a phone 320 px wide a Full card and a Camera card fit the screen, and on a 360 px phone Settings →
+  General and Firmware no longer scroll sideways.
+- Day theme: a printer card's tick box is white, not grey-filled.
+- The spool colour dialog: on the Day theme a white colour was invisible in the grid; it now has an
+  outline. A FlashForge AD5X's own colours are named (they read "Custom").
+- **A Bambu Lab project file with a very large plate shows its details.** Selecting a `.gcode.3mf`
+  whose plate holds more than 64 MB of G-code (a seven-color P3C job holds 116 MB) showed no file card
+  at all. Its colors, materials, printer and picture are now read from the start of the plate, where
+  the slicer writes them. Smaller project files are read as before.
+- **A Bambu Lab project file shows its print time, weight and cost.** The file card of a `.gcode.3mf`
+  from Bambu Studio showed colors and materials but no time, no weight and no cost, and no grams per
+  color. They are now taken from the project itself, for the plate shown.
+- **"Sliced for Bambu Lab P3C".** A P3C project file, and a P3C printer, are now known by model, not
+  only as "Bambu Lab", so the Send dialog can tell a P3C file from a P2S file.
+- **The file card's "More than the U1's 4 toolheads" note is shown only where it can be true.** It was
+  shown for every file with more than four colors, a seven-color file for a seven-nozzle P3C included.
+  A file sliced for another printer no longer carries it.
+- **Print of an uploaded file uses the toolheads shown on the card.** After a file was uploaded, a
+  change made in the card's toolhead picker was not used when Print was pressed: the print went to the
+  toolheads chosen at the upload. Print now sends what the card shows when the selected file is the
+  uploaded one. The Logs tab also records which toolheads a print was sent with.
+- **A FlashForge printer that stops answering partway no longer leaves a command waiting.** Status,
+  start, pause, resume, cancel and Eject on a FlashForge printer on its own firmware (Adventurer 5M,
+  AD5X, Creator 5) had a time limit only for the start of the printer's answer. If the printer began
+  to answer and then stalled, SnapCon waited for the rest without limit. The limit now covers the
+  whole answer, and such a printer is reported as not reachable.
+- **Bambu Lab cards show the time left.** A Bambu Lab printer reports the time left itself and no
+  elapsed time, and SnapCon works the time left out from the elapsed time, so these cards showed a
+  dash for it through a whole print. They now show the printer's own figure, and the estimated
+  finish time with it. Elapsed time stays a dash, since the printer does not report it. Not yet
+  watched on a printing Bambu Lab printer.
+- **A switched-off E-Stop gives a reason that fits the printer.** Where a printer has no emergency
+  stop SnapCon can use, the button is switched off and says why. The reason spoke of firmware that
+  accepts the command without halting, which is not the case of a Creator 5: it has no stop command.
+  It now says that SnapCon has no command that halts the printer.
+
+### Known limits
+- A button that is switched off explains why only when a mouse rests on it, so not on a touch screen.
+- **FlashForge Creator 5: the printer's own spool screen does not refresh by itself.** A colour or
+  material set from SnapCon is applied at once, but if the spool screen is open on the printer it
+  keeps showing the old one until you go to another screen on the printer and come back. Only the
+  printer's display is behind; the toolhead has the new setting.
+- **FlashForge Creator 5: a new file's picture can take several minutes.** After a file is sent, the
+  printer needs a while (up to about ten minutes for a large file) before it has the file's picture.
+  Until then the printer's card shows no picture for it.
+- **FlashForge Creator 5: after a cancelled print it can stay hot for ten minutes.** A print cancelled
+  while the printer was heating kept its nozzle at 220 °C and its bed at 40 °C while the printer
+  waited for its plate to be confirmed, and switched them off by itself ten minutes after the cancel.
+  Seen once; this is the printer's own doing, not a command from SnapCon.

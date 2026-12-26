@@ -11,9 +11,10 @@
 // there isn't one — and nothing about the file name says so. Every question
 // here is answered by opening the archive.
 //
-// Scope: a *Bambu* .3mf. The library has accepted .3mf since FlashForge's AD5X
+// Scope: a *Bambu* .3mf, and since 2026-12-06 a FlashForge Creator 5's (see
+// projectOf below). The library has accepted .3mf since FlashForge's AD5X
 // (that is its multi-material format), and those files must keep behaving
-// exactly as they did, so isBambu() decides who this applies to.
+// exactly as they did, so projectOf() decides who this applies to.
 //
 // Top level, beside parser.js, because both the server (library listing,
 // colours, thumbnails) and the Bambu connector read it. Needs a Dockerfile COPY
@@ -60,11 +61,25 @@ const PLATE_GCODE_RE = /^Metadata\/plate_(\d+)\.gcode$/;
 // Bambu Studio and Orca both write the printer into project_settings.config,
 // in a sliced project and an unsliced one alike (checked against real files
 // from five vendors). That is what tells a Bambu .3mf from an AD5X one.
-function isBambuSettings(json) {
+//
+// Whose project a .3mf is, for the readers below, or null for a file SnapCon
+// leaves as it always was:
+//   "bambu"                a Bambu Lab printer's.
+//   "flashforge-creator5"  a FlashForge Creator 5's or 5 Pro's. Flash Studio
+//                          writes the layout Bambu Studio does (seen in a real
+//                          sliced file and its unsliced project, 2026-12-06),
+//                          and a .3mf is the one file that printer takes a
+//                          toolhead choice for, so its colours are needed.
+// An AD5X's or a 5M's .3mf is deliberately not named: no such file has been
+// checked against what SnapCon would then show and send for it.
+function projectOf(json) {
   const text = [json && json.printer_model, json && json.printer_settings_id]
     .filter(v => typeof v === "string").join(" ").toLowerCase();
-  return /bambu\s*lab/.test(text);
+  if (/bambu\s*lab/.test(text)) return "bambu";
+  if (/\bflashforge\s+creator\s*5\b/.test(text)) return "flashforge-creator5";
+  return null;
 }
+function isBambuSettings(json) { return projectOf(json) === "bambu"; }
 
 // A filament number from the file, or null: an integer 1..64 (AMS units hold
 // 4 trays and a printer takes at most a few). The id indexes arrays built from
@@ -73,7 +88,10 @@ const MAX_FILAMENTS = 64;
 function filamentId(v) { const n = Number(v); return Number.isInteger(n) && n >= 1 && n <= MAX_FILAMENTS ? n : null; }
 
 function parseSliceInfo(xml) {
-  const out = { printerModelId: null, nozzle: null, filaments: [], plateFilaments: {}, prediction: null, weight: null };
+  // plateStats: each plate's own print time (seconds) and weight (grams), by
+  // plate number. `prediction` and `weight` below are the first plate's, as
+  // they have always been read.
+  const out = { printerModelId: null, nozzle: null, filaments: [], plateFilaments: {}, plateStats: {}, prediction: null, weight: null };
   if (!xml) return out;
   // Each plate lists the filaments IT uses, by the project's filament id
   // (1-based): a multi-plate project's plates use different ones.
@@ -84,6 +102,12 @@ function parseSliceInfo(xml) {
       const a = (k) => { const v = new RegExp(`${k}="([^"]*)"`).exec(f[1]); return v ? v[1] : null; };
       return { id: filamentId(a("id")), type: a("type"), color: a("color"), trayInfoIdx: a("tray_info_idx"), usedG: Number(a("used_g")) || null };
     }).filter(f => f.id);
+    const stat = (key) => {
+      const m = new RegExp(`<metadata key="${key}" value="([^"]*)"`).exec(pm[1]);
+      const n = m && m[1] !== "" ? Number(m[1]) : NaN;
+      return Number.isFinite(n) ? n : null;
+    };
+    out.plateStats[Number(idx[1])] = { prediction: stat("prediction"), weight: stat("weight") };
   }
   const meta = (key) => {
     const m = new RegExp(`<metadata key="${key}" value="([^"]*)"`).exec(xml);
@@ -117,7 +141,7 @@ function parseSliceInfo(xml) {
 // to draw a row for it — so a failure comes back as `error`.
 function read(file, { maxBytes = 4 * 1024 * 1024 } = {}) {
   const info = {
-    isBambu: false, sliced: false, plates: [], error: null,
+    isBambu: false, projectOf: null, sliced: false, plates: [], error: null,
     printerModelId: null, nozzle: null, filaments: [], prediction: null, weight: null,
     printerModel: null
   };
@@ -126,7 +150,8 @@ function read(file, { maxBytes = 4 * 1024 * 1024 } = {}) {
       if (entries.has("Metadata/project_settings.config")) {
         try {
           const json = JSON.parse(readEntry(zip, "Metadata/project_settings.config", maxBytes).toString("utf8"));
-          info.isBambu = isBambuSettings(json);
+          info.projectOf = projectOf(json);
+          info.isBambu = info.projectOf === "bambu";
           info.printerModel = (json && json.printer_model) || null;
         } catch { /* unreadable settings: not identifiable as Bambu */ }
       }
@@ -156,6 +181,19 @@ function plateGcode(file, plate = 1, { maxBytes = 64 * 1024 * 1024 } = {}) {
   });
 }
 
+// The start of the plate's sliced gcode, as text, for parser.js: the header
+// and settings block, which a Bambu Studio family slicer writes at the top.
+// For a plate too large to read whole (a real Creator 5 plate is 113 MB, with
+// its settings block ending 27 KB in): the archive's reader fetches and
+// inflates no more than the head.
+function plateGcodeHead(file, plate = 1, { headBytes = 2 * 1024 * 1024 } = {}) {
+  return withArchive(file, (zip, entries) => {
+    const name = `Metadata/plate_${plate}.gcode`;
+    if (!entries.has(name)) throw Object.assign(new Error(`This file has no sliced plate ${plate}`), { code: "ENOPLATE" });
+    return zip.readHead(name, { headBytes: Math.min(headBytes, 8 * 1024 * 1024) }).toString("utf8");
+  });
+}
+
 // The picture Bambu Studio renders of the plate. Returns null when the file has
 // none, which is not an error — the card just shows no thumbnail.
 function plateThumbnail(file, plate = 1) {
@@ -171,4 +209,4 @@ function plateThumbnail(file, plate = 1) {
   }
 }
 
-module.exports = { read, plateGcode, plateThumbnail, isBambuSettings, _internal: { readDirectory, parseSliceInfo } };
+module.exports = { read, plateGcode, plateGcodeHead, plateThumbnail, isBambuSettings, projectOf, _internal: { readDirectory, parseSliceInfo } };

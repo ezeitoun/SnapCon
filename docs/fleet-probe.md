@@ -10,7 +10,7 @@ The reference for how SnapCon asks printers for their status. Code: `fleetProbe.
 
 | | `probeCached(p)` — authoritative | `probeForDisplay(p)` — the fleet cards |
 |---|---|---|
-| Used by | every decision and action: sends and uploads (`isPrinterIdle`, `assertNotActiveJobFile`), waiting sends, Loaded-file checks, printer file delete, firmware gate and probe, the Health page, `notifyTick` (notifications, utilization, queue idle counting) | `GET /api/fleet` only (both of its row builders) |
+| Used by | every decision and action: sends and uploads (`isPrinterIdle`, `assertNotActiveJobFile`, the send route's own check of a connector's `uploadBlocked`, and `clearPlatePromptForPrint`), waiting sends, Loaded-file checks, printer file delete, firmware gate and probe, the Health page, `notifyTick` (notifications, utilization, queue idle counting) | `GET /api/fleet` only (both of its row builders) |
 | Offline printer | its offline result is reused for 10 s, then probed again and awaited | answered at once from its last offline result (with `statusCheckedAt`); once 10 s have passed, one re-check runs in the background |
 | Online or printing printer | probed every call | probed every call and awaited — never served from memory |
 | Concurrent callers | each probes on its own | share one probe per printer |

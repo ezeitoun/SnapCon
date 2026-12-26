@@ -1,20 +1,26 @@
 <!DOCTYPE html>
 <!-- SnapCon — index v0.5.0 -->
-<html lang="en" data-theme="dark">
+<html lang="en" class="ui-refresh" data-theme="dark">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<!-- Add to Home Screen on a phone or tablet: SnapCon's own icon and name, and
+     no browser bars where the system allows it. No service worker: nothing is
+     kept for use without the server. -->
+<link rel="manifest" href="/manifest.json" />
+<link rel="apple-touch-icon" href="/snapcon-icon-180.png" />
+<meta name="theme-color" content="#1A1C22" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="SnapCon" />
 <title>SnapCon</title>
 <script>
 (function(){
-  // UI-REFRESH: the design refresh preview, per browser ("snapcon-ui":
-  // "refresh" | "classic"); ?ui=refresh / ?ui=classic overrides it for this
-  // page load only. Set here, before the stylesheets, so there is no flash
-  // of the other design. Decided first: the theme below depends on it.
-  var ui=null;
-  try{ var q=new URLSearchParams(location.search).get("ui"); if(q==="refresh"||q==="classic") ui=q; }catch(e){}
-  if(!ui){ try{ ui=localStorage.getItem("snapcon-ui"); }catch(e){} }
-  if(ui==="refresh") document.documentElement.classList.add("ui-refresh");
+  // The design (formerly the "design refresh" preview) is SnapCon's regular
+  // design since 2026.12.0: <html> carries the class ui-refresh itself, every
+  // rule of refresh.css is scoped to it, and no setting switches it off.
+  // Only the theme (Day or Night) is decided here, before the stylesheets,
+  // so there is no flash of the other one.
   var stored=null;
   try{ stored=localStorage.getItem("snapcon-theme"); }catch(e){}
   var theme=(stored==="light"||stored==="dark")?stored
@@ -436,14 +442,32 @@
       </div>
 
       <div class="set-panel" id="tab-prefs" style="display:none">
-      <!-- UI-REFRESH: applies at once and is kept in this browser only, so it is
-           outside the tab's Save row (applyUiRefresh in app.js). -->
-      <div class="setcard" id="uiRefreshCard">
-        <label class="switch-row" for="setUiRefresh"><input type="checkbox" role="switch" id="setUiRefresh" class="switch-input"><span class="switch-text"><span class="switch-label" data-i18n="settings.view.ui_refresh_label">Design refresh (preview)</span><span class="switch-desc" data-i18n="settings.view.ui_refresh_desc">Try the new colors, buttons and card layout. Turn off to go back. This browser only.</span></span></label>
+      <!-- Shown on a phone (a phone-width screen, or a phone held sideways:
+           style.css, markPhoneDevice in app.js). First on the tab, so it is
+           seen without scrolling. Kept in this browser. -->
+      <div class="setcard" id="phoneCard">
+        <div class="fl" data-i18n="settings.view.phone_title">Phones</div>
+        <div class="settings-help" data-i18n="settings.view.phone_help_upright">How SnapCon behaves on this phone when it is held upright. Kept in this browser.</div>
+        <label class="fl" for="setPhoneView" style="margin-top:10px" data-i18n="settings.view.phone_view_label">View to open with on this phone</label>
+        <select class="field" id="setPhoneView" style="max-width:260px">
+          <option value="" data-i18n="settings.view.phone_view_same">Same as the default view</option>
+          <option value="compact" data-i18n="settings.view.view_option_compact">Compact view</option>
+          <option value="regular" data-i18n="settings.view.view_option_full">Full view</option>
+          <option value="camera" data-i18n="settings.view.view_option_camera">Camera view</option>
+          <option value="list" data-i18n="settings.view.view_option_list">List view</option>
+        </select>
+        <div class="settings-help" data-i18n="settings.view.phone_view_help">Used the next time SnapCon is opened on this phone. Other screens keep the default view chosen below.</div>
+        <label class="fl" for="setPhoneScroll" style="margin-top:10px" data-i18n="settings.view.phone_scroll_label">Scrolling the printers</label>
+        <select class="field" id="setPhoneScroll" style="max-width:260px">
+          <option value="printer" data-i18n="settings.view.phone_scroll_printer">Rest on a printer</option>
+          <option value="step" data-i18n="settings.view.phone_scroll_step">One printer for each swipe</option>
+          <option value="free" data-i18n="settings.view.phone_scroll_free">Free</option>
+        </select>
+        <div class="settings-help" data-i18n="settings.view.phone_scroll_help">Rest on a printer: a scroll ends with a printer at the top of the screen, and a strong swipe can pass several. One printer for each swipe: every swipe moves to the next printer. Free: scrolling stops wherever you leave it.</div>
       </div>
       <!-- Shown only while a printer with live video is in the fleet (syncPaxxCard in
            app.js): a U1 on the Extended Firmware, or a printer whose camera is live
-           video only. Kept in this browser only, like the switch above. -->
+           video only. Kept in this browser only. -->
       <div class="setcard" id="paxxCard" style="display:none">
         <div class="fl" data-i18n="settings.view.cameras_title">Cameras</div>
         <div class="settings-help" data-i18n="settings.view.cameras_help">For printers that have live video. Live video needs this browser to reach the printer directly, so these choices are kept in this browser. When live video cannot connect, the snapshot is shown.</div>
@@ -589,6 +613,7 @@
                     <button class="btn ghost" type="button" id="ntfTestTelegram" data-i18n="settings.notif.send_test_telegram">Send test to Telegram</button>
                     <span class="pstatus" aria-live="polite" id="ntfTestTelegramStatus"></span>
                   </div>
+                  <div class="settings-help" id="ntfTelegramStats" hidden></div>
                 </div>
               </div>
 
@@ -1172,7 +1197,7 @@
         <div id="unloadMaterialRow" style="display:none">
           <div class="unload-field-label" data-i18n="fleet.modal.unload.material_label">Material</div>
           <select class="field" id="unloadMaterialSelect"></select>
-          <div class="settings-help" data-i18n="fleet.modal.unload.material_helper">What the printer has tuned print settings for. Changing it resets this toolhead's flow calibration.</div>
+          <div class="settings-help" id="unloadMaterialHelper" data-i18n="fleet.modal.unload.material_helper">What the printer has tuned print settings for. Changing it resets this toolhead's flow calibration.</div>
         </div>
 
         <div class="unload-compare">
@@ -1618,6 +1643,7 @@
   <div class="modal" id="pfilemodal">
     <div class="modalbox" style="max-width:760px">
       <div class="modalhdr"><span id="pfiletitle">Print from printer</span><button class="modalx" id="pfilex">✕</button></div>
+      <div class="settings-help" id="pfileNotice" style="display:none"></div>
       <div class="pfile-body">
         <div class="pfile-left">
           <input class="field" id="pfileSearch" data-i18n-placeholder="fleet.modal.pfile.search_placeholder" placeholder="Search files…" data-i18n-aria-label="fleet.modal.pfile.search_aria" aria-label="Search files" style="width:100%;margin-bottom:8px">
@@ -1696,12 +1722,19 @@
     <div class="modalbox" style="max-width:380px">
       <div class="modalhdr"><span data-i18n="fleet.modal.quickprint.title">Print options</span><button class="modalx" id="qpX">✕</button></div>
       <div class="scc-subtitle" id="qpSubtitle"></div>
+      <!-- A printer waiting for its plate to be confirmed clear, where SnapCon
+           confirms it for a print: said here before the print is started. -->
+      <div class="settings-help" id="qpNotice" style="display:none"></div>
       <div id="qpOpts"></div>
       <div class="settings-nested" id="qpExtruderWrap" style="display:none;margin-top:12px">
         <label class="qp-nested-label" data-i18n="fleet.modal.quickprint.calibrate_flow_on">Calibrate flow on</label>
         <div class="qp-extruder-row" id="qpExtruderRow"></div>
         <div class="qp-extruder-footer" id="qpExtruderFooter"></div>
       </div>
+      <!-- The toolhead picker, in the views whose card shows none (Compact,
+           List, Camera): the card's own rows, over the same choice. Empty in
+           Full view and where no toolhead choice applies. -->
+      <div id="qpPicker"></div>
       <div class="pstatus" aria-live="polite" id="qpStatus" style="margin-top:10px"></div>
       <!-- Upload progress, driven by pollJob() through the onJob hook —
            hidden until an upload actually starts (printing an already-queued

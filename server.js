@@ -1,9 +1,9 @@
-// server.js — SnapCon  ·  v2026.11.2
+// server.js — SnapCon  ·  v2026.12.0
 // Watches a folder of sliced gcode, shows the toolhead/color map per file,
 // and pushes the chosen file to the chosen printer via Moonraker (server-side,
 // so no browser CORS headaches).
 
-const VERSION = "2026.11.2";
+const VERSION = "2026.12.0";
 
 const express = require("express");
 const fs = require("fs");
@@ -781,6 +781,8 @@ app.get("/api/files", requireAuth, async (req, res) => {
       if (/\.3mf$/i.test(e.name)) {
         const info = await threemfInfoCached(fp, e);
         if (info.isBambu) { row.kind = "bambu-3mf"; row.sliced = info.sliced; }
+        // Another project SnapCon opens (a Creator 5's): sliced or not, nothing else.
+        else if (info.projectOf) row.sliced = info.sliced;
       }
       files.push(row);
     }
@@ -1243,6 +1245,16 @@ app.post("/api/firmware-deploy", requireAdmin, async (req, res) => {
       fwSet(p.id, { phase: "rejected", file: path.basename(resolved.file), error,
                     result: "rejected", sent: 0, total: 0 });
     }
+    // The status above lives in memory and is dropped after a while; without
+    // this a refused update left no trace at all. A refusal is recorded like
+    // an update that ran: who asked, which printer, which file, and why not.
+    if (p) {
+      auditLog.log({
+        category: "admin", event: "firmware-deploy-refused", ...actor,
+        printerId: p.id, printerName: p.name,
+        detail: { file: path.basename(resolved.file), reason: error },
+      });
+    }
   };
 
   for (const ref of wanted) {
@@ -1666,6 +1678,60 @@ function platePalette(palette, info, plate) {
   return palette.map(s => ({ ...s, used: ids.has(s.i + 1) }));
 }
 
+// A time in seconds, written the way the slicers write it in a file's header
+// ("14h 2m 50s", "1d 1h 1m 1s"), which is what the file card reads.
+function sliceTimeText(seconds) {
+  const s = Math.round(Number(seconds));
+  if (!Number.isFinite(s) || s <= 0) return "";
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  if (d) return `${d}d ${h}h ${m}m ${sec}s`;
+  if (h) return `${h}h ${m}m ${sec}s`;
+  if (m) return `${m}m ${sec}s`;
+  return `${sec}s`;
+}
+
+// A Bambu project's own numbers for the plate, for the file card: the grams of
+// each colour and the print time. The parser takes them from the gcode's
+// "; filament used [g] = …" and "; estimated printing time … = …" lines, and
+// Bambu Studio writes neither (its header says them with colons), so the card
+// showed no time, weight or cost. The project states them per plate in its
+// slice information: grams by the project's filament number, the time in
+// seconds. Used only where the plate's gcode gave none: a plate that states
+// its own keeps exactly those.
+function plateDetails(result, info, plate) {
+  const list = (info.plateFilaments && info.plateFilaments[plate]) || [];
+  const stats = (info.plateStats && info.plateStats[plate]) || {};
+  let palette = result.palette;
+  if (!palette.some(s => parseFloat(s.wt) > 0) && list.some(f => f.usedG > 0)) {
+    const grams = new Map(list.filter(f => f.usedG > 0).map(f => [f.id, f.usedG]));
+    palette = palette.map(s => (grams.has(s.i + 1) ? { ...s, wt: grams.get(s.i + 1).toFixed(2) } : s));
+  }
+  let meta = result.meta || [];
+  if (!meta.length) {
+    meta = [];
+    const time = sliceTimeText(stats.prediction);
+    if (time) meta.push(time);
+    const total = palette.reduce((sum, s) => sum + (parseFloat(s.wt) || 0), 0);
+    if (total > 0) meta.push(total.toFixed(1) + " g");
+  }
+  return { palette, meta };
+}
+
+// A Bambu project's plate, as text for the details parser: the whole plate, as
+// it has always been read, or its start when the plate is too large to read
+// whole. A seven-colour P3C project holds a plate of 116 MB of gcode, over the
+// 64 MB the archive reader gives a whole entry, so the file had no card at all;
+// its header and settings block, all the parser reads with scanBody off, end
+// 55 KB in (a Bambu Studio family slicer writes them at the top). Only the
+// size limit falls back: any other failure is still a failure.
+async function bambuPlateText(fp, plate) {
+  try { return await netfs.threemfPlateGcode(fp, plate); }
+  catch (e) {
+    if (!e || e.code !== "ZIP_ENTRY_TOO_LARGE") throw e;
+    return netfs.threemfPlateGcodeHead(fp, plate);
+  }
+}
+
 app.get("/api/map", requireAuth, async (req, res) => {
   try {
     const ref = await resolveFileRef(req.user, req.query.root, req.query.file);
@@ -1684,8 +1750,9 @@ app.get("/api/map", requireAuth, async (req, res) => {
         return res.json({ ...parseGcodeMap("", { scanBody: false }), notSliced: true, printerModel: info.printerModel });
       }
       const plate = Math.max(1, parseInt(req.query.plate, 10) || info.plates[0] || 1);
-      const result = parseGcodeMap(await netfs.threemfPlateGcode(fp, plate), { scanBody: false });
+      const result = parseGcodeMap(await bambuPlateText(fp, plate), { scanBody: false });
       result.palette = platePalette(result.palette, info, plate);
+      Object.assign(result, plateDetails(result, info, plate));
       return res.json({
         ...result,
         printerModel: result.printerModel || info.printerModel,
@@ -1699,6 +1766,22 @@ app.get("/api/map", requireAuth, async (req, res) => {
         // plate shown: a multi-plate project's plates use different filaments.
         trayInfoIdx: plateTrayInfo(info, plate)
       });
+    }
+    // A FlashForge Creator 5 project (Flash Studio) has the layout a Bambu one
+    // has, and a .3mf is the one file that printer takes a toolhead choice for,
+    // so its colours are what the choice is made from. Its plate can be over
+    // 100 MB with the header and settings block in its first tens of kilobytes,
+    // so only the start of the plate is read. Nothing of what is Bambu's alone
+    // is answered: no list of plates to pick from (the printer prints the file
+    // as it is), no tray ids, no model code.
+    if (info && info.projectOf === "flashforge-creator5") {
+      if (!info.sliced) {
+        return res.json({ ...parseGcodeMap("", { scanBody: false }), notSliced: true, printerModel: info.printerModel });
+      }
+      const plate = info.plates[0];
+      const result = parseGcodeMap(await netfs.threemfPlateGcodeHead(fp, plate), { scanBody: false });
+      result.palette = platePalette(result.palette, info, plate);
+      return res.json({ ...result, printerModel: result.printerModel || info.printerModel });
     }
     // The Orca config block (colours + "filament used [g]") lives at the END of
     // the file, so read just the tail — turns a 200MB read into ~2MB and skips
@@ -1733,7 +1816,8 @@ app.get("/api/local-thumbnail", requireAuth, async (req, res) => {
     // than base64 in a gcode comment.
     if (/\.3mf$/i.test(fp)) {
       const info = await netfs.threemfRead(fp);
-      if (info.isBambu) {
+      // A project SnapCon opens (Bambu's, a Creator 5's): the plate's own picture.
+      if (info.isBambu || info.projectOf) {
         const plate = Math.max(1, parseInt(req.query.plate, 10) || info.plates[0] || 1);
         const png = await netfs.threemfPlateThumbnail(fp, plate);
         if (!png) return res.status(404).send("No thumbnail");
@@ -2007,7 +2091,19 @@ const wantsAnyPref = prefs => !!(prefs && (prefs.autoLevel || prefs.flowCalibrat
 // (Settings > printer > Behavior) rather than a request's per-job prefs —
 // used so applyHeadMapping still fires when a printer has e.g.
 // flowCalibrate:true by default and the caller sent no override for it.
-const printerHasAnyDefaultPref = p => !!(p.autoLevel || p.flowCalibrate || p.timelapse);
+const PRINT_OPTION_KEYS = ["autoLevel", "flowCalibrate", "timelapse"];
+// A printer's own default for one of them: what is saved for it; where nothing
+// is saved, what its connector says applies (printOptionDefaults). Almost every
+// connector says nothing, so absent is off, as it always was. A Bambu Lab
+// printer started every print with bed levelling on before that became a
+// choice, so its connector says autoLevel: a printer nothing was saved for
+// keeps it on, and its "off" is saved as false (buildPrinterRecord).
+function printOptionDefault(p, key) {
+  if (typeof p[key] === "boolean") return p[key];
+  const defaults = (getConnector(p.connector) || {}).printOptionDefaults;
+  return !!(defaults && defaults[key]);
+}
+const printerHasAnyDefaultPref = p => PRINT_OPTION_KEYS.some(k => printOptionDefault(p, k));
 // A toolhead map, { color: head }, from a request or from disk: its values reach
 // G-code (the U1's MAP_EXTRUDER=), so it is whole numbers within what this printer
 // addresses (capabilities.maxMapTools, maxMapHeads; 32 where a connector states no
@@ -2217,6 +2313,48 @@ async function assertNotActiveJobFile(p, name, action = "send") {
   throw e;
 }
 
+// ---- A finished job the printer holds behind a prompt ----
+// A FlashForge Creator 5 keeps a finished job until its plate is confirmed
+// clear, on its screen or with the card's Eject, and refuses every new file
+// meanwhile (seen on the printer, 2026-12-13). Its owner may switch on "Clear
+// the plate prompt when I start a print" for it (p.clearPlateOnPrint; offered
+// only for a connector with capabilities.plateClearPrompt). Then a print a
+// person starts from SnapCon answers the prompt first: the connector's eject,
+// and the printer's own word that it let the job go, since the answer to the
+// command proves nothing (this printer says Success to commands it does not
+// have). The owner chose this moment and not the end of the print, so that
+// the card keeps saying Complete until someone starts the next job.
+//
+// Only a finished job (state "complete"): a cancelled one still needs a
+// person. Never for an Upload alone and never from the queue: neither is a
+// person saying the plate is empty. With the switch off, or for any other
+// connector, the printer is not asked anything here.
+//
+// st: the printer's status if the caller has just read it, else null.
+// Returns { cleared: true }, { cleared: false } (nothing to clear), or
+// { error, code } when the print must not go on.
+async function clearPlatePromptForPrint(p, c, st, actor, file) {
+  if (p.clearPlateOnPrint !== true || !c || typeof c.eject !== "function" || !(c.capabilities && c.capabilities.plateClearPrompt)) return { cleared: false };
+  if (!st) { try { st = await probeCached(p); } catch { return { cleared: false }; } }
+  if (!st || !st.online || st.state !== "complete") return { cleared: false };
+  const byHand = "Press Eject on its card or confirm on the printer's screen, then send again.";
+  try { await c.eject(p); }
+  catch (e) {
+    return { error: `${p.name} is holding a finished job, and SnapCon could not confirm its plate as clear (${(e && e.message) || "no answer"}). ${byHand}`, code: "plate_prompt_not_cleared" };
+  }
+  for (let i = 0; i < 20; i++) {
+    await new Promise(r => setTimeout(r, 500));
+    let now = null;
+    try { now = await probeCached(p); } catch { continue; }
+    if (now && now.online && now.state !== "complete") {
+      console.log(`[print] ${p.name}: its finished job was cleared for "${file}" (Clear the plate prompt when I start a print)`);
+      try { auditLog.log({ category: "job", event: "plate-prompt-cleared", ...actor, printerId: p.id, printerName: p.name, detail: { file } }); } catch { /* the print goes on */ }
+      return { cleared: true };
+    }
+  }
+  return { error: `${p.name} still reports its finished job after SnapCon confirmed its plate as clear, so nothing was sent. ${byHand}`, code: "plate_prompt_not_cleared" };
+}
+
 // ---- What the Upload / Print buttons do to a busy printer ----
 // Pure, so the whole decision table is testable without a printer.
 //
@@ -2392,12 +2530,38 @@ app.post("/api/print", requireRegular, withGcodeHolds(async (req, res) => {
     return res.json({ ok: true, mode: "pending", printer: p.name, transferId: tidOf(rec) });
   }
 
+  // A printer whose connector says it would refuse the file as it is now
+  // (uploadBlocked: a FlashForge Creator 5 holding a finished or a cancelled
+  // job answers every upload "Printer is busy" until its plate is cleared) is
+  // not sent it: refused here, with what to do, where it used to be uploaded
+  // and refused by the printer with no reason shown. A decision, so the status
+  // is read on the authoritative path: one more sub-second read of the
+  // printer, and only for a connector that has such a rule. A status that
+  // cannot be read is no reason to hold a file back: the send goes on and the
+  // printer answers for itself.
+  // The one way past it: a print, on a printer whose owner lets SnapCon answer
+  // its finished-job prompt (clearPlatePromptForPrint, below, once nothing
+  // else stands in the way of the send).
+  let holds = null, heldStatus = null;
+  if (c.uploadBlocked) {
+    try { heldStatus = await probeCached(p); } catch { /* not evidence */ }
+    holds = heldStatus ? c.uploadBlocked(p, heldStatus) : null;
+    if (holds && !(start && p.clearPlateOnPrint === true)) return res.status(409).json({ error: holds, code: "printer_holds_job" });
+  }
+
   // Decided BEFORE the job id is handed out, so a refusal is a plain HTTP
   // error the user sees immediately rather than a job that fails a moment
   // later. Costs one sub-second round trip, and only when a setting could act
   // on the answer.
   const plan = await decideUpload(p, name);
   if (plan.action === "refuse") return res.status(409).json({ error: plan.reason, code: "printer_has_file" });
+  // Last, because it changes the printer: the finished job it holds is cleared
+  // for this print. Anything it does not clear is refused as above.
+  if (holds) {
+    const cleared = await clearPlatePromptForPrint(p, c, heldStatus, actorFromReq(req), name);
+    if (cleared.error) return res.status(409).json({ error: cleared.error, code: cleared.code });
+    if (!cleared.cleared) return res.status(409).json({ error: holds, code: "printer_holds_job" });
+  }
   // Again where the job is registered, with nothing awaited in between: the
   // queue or another send may have taken the printer while decideUpload
   // asked it (§28, §37 P3).
@@ -2458,7 +2622,7 @@ app.post("/api/print", requireRegular, withGcodeHolds(async (req, res) => {
       await withStartSequence(p, async () => {
         if (start && c.applyHeadMapping && (tools.length || printerHasAnyDefaultPref(p) || wantsAnyPref(prefs))) {
           job.phase = "mapping";
-          console.log(`[print] ${p.name}: applyHeadMapping starting (tools=${tools.length}, prefs=${JSON.stringify(prefs)}, printer defaults autoLevel=${!!p.autoLevel} flowCalibrate=${!!p.flowCalibrate} timelapse=${!!p.timelapse})`);
+          console.log(`[print] ${p.name}: applyHeadMapping starting (tools=${tools.length}, map=${JSON.stringify(map)}, prefs=${JSON.stringify(prefs)}, printer defaults autoLevel=${printOptionDefault(p, "autoLevel")} flowCalibrate=${printOptionDefault(p, "flowCalibrate")} timelapse=${printOptionDefault(p, "timelapse")})`);
           await c.applyHeadMapping(p, tools, map, prefs, { file: name, plate });
           console.log(`[print] ${p.name}: applyHeadMapping resolved`);
         }
@@ -2487,9 +2651,12 @@ app.post("/api/print", requireRegular, withGcodeHolds(async (req, res) => {
       }
       job.result = { printer: p.name, started: !!start, mapped: start ? tools.length : 0, verification: job.verification ? job.verification.result : null };
       job.phase = "done"; job.done = true;
-      if (start) ROUTE_STARTED_PRINT.add(p.url);
+      if (start) ROUTE_STARTED_PRINT.add(p.id);
+      // toolheadMap: the choice sent with this print, or kept with this upload
+      // for its Print ({ colour: toolhead }, both counted from 0). Without it
+      // nothing said afterwards which toolheads SnapCon had asked for.
       const auditRef = auditLog.log({ category: "job", event: start ? "print-started" : "file-uploaded", ...actor, printerId: p.id, printerName: p.name,
-        detail: { file: name, ...(job.verification ? { verification: job.verification.result } : {}), ...(ident ? { library: libraryAudit(ident) } : {}) } });
+        detail: { file: name, ...(tools.length ? { toolheadMap: map } : {}), ...(job.verification ? { verification: job.verification.result } : {}), ...(ident ? { library: libraryAudit(ident) } : {}) } });
       // Print history (M7): this job, as the Variant chosen in the Library or
       // as the file sent from where it is.
       if (start) {
@@ -2733,7 +2900,7 @@ async function runPrintFileJob({ p, c, filename, tools, map, prefs, actor, needs
     await withStartSequence(p, async () => {
       if (needsMapping) {
         job.phase = "mapping";
-        console.log(`[printfile] ${p.name}: applyHeadMapping starting (tools=${tools.length}, prefs=${JSON.stringify(prefs)}, printer defaults autoLevel=${!!p.autoLevel} flowCalibrate=${!!p.flowCalibrate} timelapse=${!!p.timelapse})`);
+        console.log(`[printfile] ${p.name}: applyHeadMapping starting (tools=${tools.length}, map=${JSON.stringify(map)}, prefs=${JSON.stringify(prefs)}, printer defaults autoLevel=${printOptionDefault(p, "autoLevel")} flowCalibrate=${printOptionDefault(p, "flowCalibrate")} timelapse=${printOptionDefault(p, "timelapse")})`);
         await c.applyHeadMapping(p, tools, map, prefs, { file: filename, plate });
         console.log(`[printfile] ${p.name}: applyHeadMapping resolved, calling startPrintFile`);
       }
@@ -2743,10 +2910,10 @@ async function runPrintFileJob({ p, c, filename, tools, map, prefs, actor, needs
     console.log(`[printfile] ${p.name}: startPrintFile resolved for "${filename}"`);
     // Printing it is what "ready to print" was waiting for -- clear the badge.
     if (queuedFile.get(p.id)?.name === filename) { queuedFile.delete(p.id); saveQueuedFiles(); }
-    ROUTE_STARTED_PRINT.add(p.url);
+    ROUTE_STARTED_PRINT.add(p.id);
     const lib = send && send.library;
     const auditRef = auditLog.log({ category: "job", event: "print-started", ...actor, printerId: p.id, printerName: p.name,
-      detail: { file: filename, ...(lib ? { library: libraryAudit({ ...lib, location: send.location }), staged: true } : {}) } });
+      detail: { file: filename, ...(tools.length ? { toolheadMap: map } : {}), ...(lib ? { library: libraryAudit({ ...lib, location: send.location }), staged: true } : {}) } });
     const startedAt = Date.now();
     library.recordPrintStart({ jobKey: "printfile:" + p.id + ":" + startedAt, printerId: p.id, printerName: p.name, remoteName: filename,
       source: lib ? "library" : "printer_storage", via: "print", user: actor, startedAt, auditRef, location: send ? send.location : null,
@@ -2826,6 +2993,15 @@ app.post("/api/printfile", requireRegular, async (req, res) => {
     noteStagedCheck(p, staged, check);
     if (check.state !== "present") return res.status(409).json({ error: STAGED_REFUSAL[check.state](p, filename, check.evidence), code: "staged_" + check.state });
     send = stagedSend(staged, check);
+    // Checked with an await: another transfer may have taken the printer meanwhile.
+    if (transferBusy(p)) return res.status(409).json({ error: transferBusyRefusal(p), code: "printer_receiving" });
+  }
+  // A printer holding a finished job behind its prompt, whose owner lets
+  // SnapCon answer it for a print (clearPlatePromptForPrint). Only then is the
+  // printer asked anything here.
+  if (p.clearPlateOnPrint === true) {
+    const cleared = await clearPlatePromptForPrint(p, c, null, actorFromReq(req), filename);
+    if (cleared.error) return res.status(409).json({ error: cleared.error, code: cleared.code });
     // Checked with an await: another transfer may have taken the printer meanwhile.
     if (transferBusy(p)) return res.status(409).json({ error: transferBusyRefusal(p), code: "printer_receiving" });
   }
@@ -3086,7 +3262,7 @@ function finishProbe(p, result) {
 // printer's stable id (§37 P5), like the deferred sends.
 const queuedFile = new Map();
 
-// Printer url -> true, set right after /api/print or /api/printfile actually
+// Printer id (see NOTIFY_STATE), set right after /api/print or /api/printfile actually
 // starts a print. notifyTick()'s own job-start detection (its only way to
 // notice a print started directly on a printer's own screen) checks and
 // consumes this flag so a SnapCon-initiated start — already audit-logged by
@@ -4074,7 +4250,7 @@ async function attemptQueueDispatch(printerId) {
       queueStore.applyObserved(printerId, QueueEngine.onDispatchSuccess, item.id);
       // Same dedup convention /api/print already uses — notifyTick's own
       // newJob detection would otherwise double-log this print's start.
-      ROUTE_STARTED_PRINT.add(p.url);
+      ROUTE_STARTED_PRINT.add(p.id);
       const auditRef = auditLog.log({ category: "job", event: "queue-print-started", printerId: p.id, printerName: p.name,
         detail: { file: name, retryOf: item.retryOfItemId || undefined, ...(item.library ? { library: libraryAudit(item.library) } : {}), ...(relocated ? { relocated: { from: item.file.root || GCODE_ROOT, to: relocated.root } } : {}) } });
       // Print history (M7): the queued Variant, or the queue's verified hash.
@@ -4193,7 +4369,7 @@ app.get("/api/fleet", requireAuth, async (req, res) => {
     // leaked to a user who can't see it.
     if (!p || !printerVisibleTo(req.user, p)) return res.status(400).json({ error: "Unknown printer" });
     const conn = getConnector(p.connector);
-    return res.json({ id: i, url: p.url, brand: p.brand || "SnapMaker", virtual: isVirtualType(p.connector), tags: p.tags || [], capabilities: getCapabilities(p.connector, p), ...printerFamilyFields(p, conn, getCapabilities(p.connector, p)), transport: conn.getTransport ? conn.getTransport(p) : null, customFirmware: firmwareIdentityOf(conn, p), ...webrtcCameraFields(p, conn), colorPalette: conn.colorPalette, filamentMaterials: conn.filamentMaterials, autoLevel: !!p.autoLevel, flowCalibrate: !!p.flowCalibrate, timelapse: !!p.timelapse, forceDefaults: p.forceDefaults !== false, powerDrawW: Number(p.costKwh) > 0 ? Number(p.costKwh) : null, ...(await probeForDisplay(p)), lastSeenAt: lastSeenIso(p) });
+    return res.json({ id: i, url: p.url, brand: p.brand || "SnapMaker", virtual: isVirtualType(p.connector), tags: p.tags || [], capabilities: getCapabilities(p.connector, p), ...printerFamilyFields(p, conn, getCapabilities(p.connector, p)), transport: conn.getTransport ? conn.getTransport(p) : null, customFirmware: firmwareIdentityOf(conn, p), ...webrtcCameraFields(p, conn), colorPalette: conn.colorPalette, filamentMaterials: conn.filamentMaterials, autoLevel: printOptionDefault(p, "autoLevel"), flowCalibrate: printOptionDefault(p, "flowCalibrate"), timelapse: printOptionDefault(p, "timelapse"), ...(p.clearPlateOnPrint === true ? { clearPlateOnPrint: true } : {}), forceDefaults: p.forceDefaults !== false, powerDrawW: Number(p.costKwh) > 0 ? Number(p.costKwh) : null, ...(await probeForDisplay(p)), lastSeenAt: lastSeenIso(p) });
   }
   FLEET_PROBE.prune(new Set(PRINTERS.map(fleetProbeKeyOf)));   // forget printers removed from config (§48)
   const out = await Promise.all(PRINTERS.map(async (p, i) => {
@@ -4208,7 +4384,7 @@ app.get("/api/fleet", requireAuth, async (req, res) => {
     // the connector can say (FlashForge's stock API vs Moonraker after a
     // firmware mod). Synchronous and I/O-free by the same contract
     // getCapabilities has; null for every connector that speaks only one.
-    const row = { id: i, url: p.url, brand: p.brand || "SnapMaker", virtual: isVirtualType(p.connector), tags: p.tags || [], capabilities: getCapabilities(p.connector, p), ...printerFamilyFields(p, conn, getCapabilities(p.connector, p)), transport: conn.getTransport ? conn.getTransport(p) : null, customFirmware: firmwareIdentityOf(conn, p), ...webrtcCameraFields(p, conn), colorPalette: conn.colorPalette, filamentMaterials: conn.filamentMaterials, autoLevel: !!p.autoLevel, flowCalibrate: !!p.flowCalibrate, timelapse: !!p.timelapse, forceDefaults: p.forceDefaults !== false, powerDrawW: Number(p.costKwh) > 0 ? Number(p.costKwh) : null, ...(await probeForDisplay(p)), lastSeenAt: lastSeenIso(p) };
+    const row = { id: i, url: p.url, brand: p.brand || "SnapMaker", virtual: isVirtualType(p.connector), tags: p.tags || [], capabilities: getCapabilities(p.connector, p), ...printerFamilyFields(p, conn, getCapabilities(p.connector, p)), transport: conn.getTransport ? conn.getTransport(p) : null, customFirmware: firmwareIdentityOf(conn, p), ...webrtcCameraFields(p, conn), colorPalette: conn.colorPalette, filamentMaterials: conn.filamentMaterials, autoLevel: printOptionDefault(p, "autoLevel"), flowCalibrate: printOptionDefault(p, "flowCalibrate"), timelapse: printOptionDefault(p, "timelapse"), ...(p.clearPlateOnPrint === true ? { clearPlateOnPrint: true } : {}), forceDefaults: p.forceDefaults !== false, powerDrawW: Number(p.costKwh) > 0 ? Number(p.costKwh) : null, ...(await probeForDisplay(p)), lastSeenAt: lastSeenIso(p) };
     const up = activeUploadFor(p.id);
     if (up) row.upload = up;
     const qf = queuedFile.get(p.id);
@@ -4223,7 +4399,10 @@ app.get("/api/fleet", requireAuth, async (req, res) => {
     // keep re-showing the queue prompt on every poll.
     // A Loaded file found gone or changed is no longer "ready" to the page:
     // no Loaded badge, no Print, its own banner (§37 P5).
-    if (qf) row.queuedFile = { name: qf.name, status: stagedRowStatus(qf), ts: qf.ts, ...(qf.prefs ? { prefs: qf.prefs } : {}), ...(qf.error ? { error: qf.error } : {}), ...(qf.outcome ? { outcome: qf.outcome } : {}), ...(qf.reason ? { reason: qf.reason } : {}), ...(qf.plate != null ? { plate: qf.plate } : {}),
+    // map: the toolhead choice kept with the Loaded file (stagedChoices), so
+    // the card's picker can start from it when that file is selected again;
+    // the Print of a Loaded file sends what the picker shows.
+    if (qf) row.queuedFile = { name: qf.name, status: stagedRowStatus(qf), ts: qf.ts, ...(qf.prefs ? { prefs: qf.prefs } : {}), ...(qf.map ? { map: qf.map } : {}), ...(qf.error ? { error: qf.error } : {}), ...(qf.outcome ? { outcome: qf.outcome } : {}), ...(qf.reason ? { reason: qf.reason } : {}), ...(qf.plate != null ? { plate: qf.plate } : {}),
       ...(qf.check ? { check: { state: qf.check.state, at: qf.check.at, basis: qf.check.basis } } : {}), ...(qf.verification ? { verification: qf.verification, verifiedAt: qf.verifiedAt || null } : {}) };
     else if (pl) row.queuedFile = { name: pl.name, status: "queued", ts: pl.createdAt };
     if (waiting.length) row.pendingSends = waiting.map(deferredRow);
@@ -5122,6 +5301,28 @@ function resolvePrinterAddress(p) {
 // every Creality printer's network over again. A detection call that
 // couldn't even reach the printer leaves cameraChecked unset so it's retried
 // on a later save instead of permanently caching a false negative.
+// For each row of a printers save, the existing printer it continues (whose
+// id, token and history it keeps), or undefined for a new printer.
+// A row's own id decides. A row without one continues the printer at its
+// address only when nothing else in the save already stands for that printer:
+// not another row carrying its id, not an earlier row. Without that a second
+// row at a printer's address was saved with that printer's id, and two
+// printers shared one id (found on the farm, 2026-12-01).
+function existingPrintersForRows(rows, printers) {
+  const claimed = new Set();
+  const byOwnId = rows.map(r => {
+    const e = r.id ? printers.find(ep => ep.id === r.id) : undefined;
+    if (!e || claimed.has(e.id)) return undefined;
+    claimed.add(e.id);
+    return e;
+  });
+  return rows.map((r, i) => {
+    if (byOwnId[i]) return byOwnId[i];
+    const e = printers.find(ep => ep.url === String(r.url) && !claimed.has(ep.id));
+    if (e) claimed.add(e.id);
+    return e;
+  });
+}
 async function buildPrinterRecord(p, existing) {
   const connector = CONNECTOR_TYPES.includes(p.connector) ? p.connector : DEFAULT_CONNECTOR_TYPE;
   const addr = resolvePrinterAddress(p);
@@ -5132,9 +5333,20 @@ async function buildPrinterRecord(p, existing) {
   if (p.location) o.location = String(p.location);
   if (p.costKwh) o.costKwh = String(p.costKwh);
   if (p.purchaseDate) o.purchaseDate = String(p.purchaseDate);
-  if (p.autoLevel) o.autoLevel = true;
-  if (p.flowCalibrate) o.flowCalibrate = true;
-  if (p.timelapse) o.timelapse = true;
+  // The three print options. Only true is kept, as always: an option that is
+  // off leaves no trace. The exception is an option the connector has on by
+  // default (printOptionDefaults; see printOptionDefault): its off is kept as
+  // false, or it would come back on.
+  {
+    const onByDefault = getConnector(connector).printOptionDefaults || {};
+    for (const k of ["autoLevel", "flowCalibrate", "timelapse"]) {
+      if (p[k]) o[k] = true;
+      else if (p[k] === false && onByDefault[k]) o[k] = false;
+    }
+  }
+  // "Clear the plate prompt when I start a print" (clearPlatePromptForPrint):
+  // kept only when on, and only for a connector whose printer has such a prompt.
+  if (p.clearPlateOnPrint === true && (getConnector(connector).capabilities || {}).plateClearPrompt) o.clearPlateOnPrint = true;
   if (p.pushNotify) o.pushNotify = true;
   // Default true (unset = today's one-click Print: apply this printer's own
   // configured defaults with no per-job popup) — only ever stored when
@@ -5332,32 +5544,31 @@ app.post("/api/config", requireAdmin, async (req, res) => {
   if (!b.usersEnabled && CFG.usersEnabled && remoteAccess.getStatus().enabled) {
     return res.status(400).json({ error: "Remote Access is on and needs a login requirement. Turn off Remote Access first (Settings → Remote Access), then disable User Access Management." });
   }
-  const printersOut = Array.isArray(b.printers)
-    ? await Promise.all(
-        b.printers
-          // Simulator printers have no real hardware address — the client
-          // auto-fills a synthetic one, but this is the actual boundary
-          // where a blank url would otherwise silently drop the printer
-          // from the saved list entirely (see the `.filter(p && p.url)`
-          // below), so the same fallback is applied here too rather than
-          // trusting the client.
-          .map(p => {
-            if (!p) return p;
-            if (p.connector === "simulator") {
-              return String(p.url || "").trim() ? p : { ...p, url: "sim://" + crypto.randomBytes(4).toString("hex") };
-            }
-            // Compose the canonical url here, before the filter and the
-            // identity match below — both still key on `url`, and a row
-            // from the browser now carries ip/port instead.
-            return { ...p, ...resolvePrinterAddress(p) };
-          })
-          .filter(p => p && p.url)
-          .map(p => {
-            const existing = (p.id && PRINTERS.find(ep => ep.id === p.id)) || PRINTERS.find(ep => ep.url === String(p.url));
-            return buildPrinterRecord(p, existing);
-          })
-      ).then(saved => saved.concat(hiddenPrinters(saved)))
-    : (CFG.printers || []);
+  let printersOut = CFG.printers || [];
+  if (Array.isArray(b.printers)) {
+    const rows = b.printers
+      // Simulator printers have no real hardware address — the client
+      // auto-fills a synthetic one, but this is the actual boundary
+      // where a blank url would otherwise silently drop the printer
+      // from the saved list entirely (see the `.filter(p && p.url)`
+      // below), so the same fallback is applied here too rather than
+      // trusting the client.
+      .map(p => {
+        if (!p) return p;
+        if (p.connector === "simulator") {
+          return String(p.url || "").trim() ? p : { ...p, url: "sim://" + crypto.randomBytes(4).toString("hex") };
+        }
+        // Compose the canonical url here, before the filter and the
+        // identity match below — both still key on `url`, and a row
+        // from the browser now carries ip/port instead.
+        return { ...p, ...resolvePrinterAddress(p) };
+      })
+      .filter(p => p && p.url);
+    // Which existing printer each row continues; never the same one twice.
+    const existingFor = existingPrintersForRows(rows, PRINTERS);
+    const saved = await Promise.all(rows.map((p, i) => buildPrinterRecord(p, existingFor[i])));
+    printersOut = saved.concat(hiddenPrinters(saved));
+  }
   const next = {
     gcodeFolder: (typeof b.gcodeFolder === "string" && b.gcodeFolder.trim()) ? b.gcodeFolder.trim() : (CFG.gcodeFolder || "./gcode"),
     // Unlike gcodeFolder, an empty submission here is a valid, intentional
@@ -6677,6 +6888,73 @@ app.post("/api/queue/send", requireRegular, withGcodeHolds(async (req, res) => {
   res.json({ ok: true, printers: targetPrinters.map(p => p.id), totalItems: expanded.length });
 }));
 
+// ---- Is anything in progress? For a check run on this machine ----
+// A restart is preceded by a check that nothing is being sent, flashed or
+// dispatched. That check runs as a script on the SnapCon host; with User
+// Access Management on it had no way to ask (every status route answered 401)
+// short of keeping an admin's password in a file. It proves itself the way
+// the same-machine command line does: with the local token, which only
+// someone who can read SnapCon's own folder has (notifyToken.js). Loopback
+// alone proves nothing: Remote Access traffic also arrives from this machine.
+//
+// Read-only, GET only. It answers counts and states, never a file name, a
+// path, a setting or a secret; printer names appear only with ?fleet=1, and
+// whoever holds the token can read them in config.json already. A wrong or
+// missing token and a server without a token get the same 403; so does a
+// caller from another machine, token or not. With Remote Access on, its
+// traffic counts as this machine, and the token alone keeps it out.
+// Not for polling: ?fleet=1 asks every printer afresh.
+function localTokenOk(req) {
+  const given = req.headers["x-snapcon-local-token"];
+  return !!NOTIFY_TOKEN && isLoopback(req) && typeof given === "string" && timingSafeTokenEqual(given, NOTIFY_TOKEN);
+}
+function activitySnapshot() {
+  const queueStates = {};
+  for (const p of PRINTERS) {
+    const st = queueStore.getPrinterState(p.id).queueState || "none";
+    queueStates[st] = (queueStates[st] || 0) + 1;
+  }
+  const gs = queueStore.getGlobalStatus();
+  let uploadJobs = 0;
+  for (const job of JOBS.values()) if (!job.done && (job.phase === "upload" || job.phase === "verifying")) uploadJobs++;
+  return {
+    version: VERSION, at: Date.now(), printers: PRINTERS.length,
+    signInRequired: !!CFG.usersEnabled,
+    firmware: { running: FW_RUNNING !== null, queued: FW_QUEUE.length, stopping: !!FW_STOP_REQUESTED },
+    queueStates,
+    queueStore: { storeDegraded: !!gs.storeDegraded, storeStoppedByAdmin: !!gs.storeStoppedByAdmin,
+                  queueStoreRecoveryRequired: !!gs.queueStoreRecoveryRequired, saveBlocked: gs.saveBlocked || null,
+                  recoveryCarriedOver: !!gs.recoveryCarriedOver },
+    queueManagementEnabled: !!(CFG.queueManagement && CFG.queueManagement.enabled),
+    // uploadsActive counts the sends being written to a printer right now;
+    // uploadJobs the send jobs not yet finished, their read-back included.
+    transfers: { uploadsActive: UPLOADS_ACTIVE, uploadJobs,
+                 waitingSends: deferredStore.list({ states: ["queued", "uploading", "interrupted"] }).length },
+  };
+}
+app.get("/api/local/activity", async (req, res) => {
+  if (!localTokenOk(req)) return res.status(403).json({ error: "localhost only" });
+  // Answered even when something here fails: a check left without an answer
+  // could not tell "busy" from "broken".
+  try {
+    const out = activitySnapshot();
+    if (req.query.fleet === "1") {
+      // The fleet picture a restart is compared against: probeCached, the same
+      // reading every decision uses.
+      const rows = await Promise.all(PRINTERS.map(async p => {
+        try { const st = await probeCached(p); return { name: p.name, online: !!st.online, state: st.state || null }; }
+        catch { return { name: p.name, online: false, state: null }; }
+      }));
+      out.fleet = { online: rows.filter(r => r.online).length, printing: rows.filter(r => r.state === "printing").length,
+                    offline: rows.filter(r => !r.online).map(r => r.name).sort() };
+    }
+    res.json(out);
+  } catch (e) {
+    console.log("[local-activity] " + (e && e.message));
+    res.status(500).json({ error: "The activity could not be read" });
+  }
+});
+
 // ---- Global store status/controls (round-4 issue #1/#8) ----
 app.get("/api/queue-store/status", requireAuth, (req, res) => res.json(queueStore.getGlobalStatus()));
 app.post("/api/queue-store/retry-save", requireAdmin, (req, res) => {
@@ -6857,6 +7135,36 @@ async function sendResendEmail({ apiKey, fromAddress, to, subject, text }) {
   if (!r.ok) throw new Error("Resend " + r.status + ": " + (await r.text()).slice(0, 160));
 }
 
+// ---- How many printer notifications reached each provider ----
+// A send that worked left no trace anywhere (only failures are logged), so
+// "how often does Telegram fail?" had no answer. Counted here, per provider,
+// for printer notifications only (not test sends or sign-in codes), in memory
+// since this process started: the numbers begin again at every start, and the
+// page says so. The last failure's text is what the log line already carries,
+// with any address taken out and bounded.
+const NOTIFY_STATS_SINCE = Date.now();
+const NOTIFY_STATS = new Map();   // "ntfy" | "telegram" | "webhook" -> { sent, failed, lastFailureAt, lastFailure }
+function countNotification(provider, failure) {
+  let c = NOTIFY_STATS.get(provider);
+  if (!c) { c = { sent: 0, failed: 0, lastFailureAt: null, lastFailure: null }; NOTIFY_STATS.set(provider, c); }
+  if (failure === undefined) { c.sent++; return; }
+  c.failed++;
+  c.lastFailureAt = Date.now();
+  c.lastFailure = redactUrls(String(failure || "")).slice(0, 160);
+}
+// Counts one provider's send and passes its result on unchanged, apart from
+// the provider's name put before a failure's text as before.
+function countedSend(provider, label, sending) {
+  return sending.then(
+    v => { countNotification(provider); return v; },
+    e => { countNotification(provider, e && e.message); throw new Error(label + ": " + (e && e.message)); });
+}
+function notifyStats() {
+  const providers = {};
+  for (const [name, c] of NOTIFY_STATS) providers[name] = { ...c };
+  return { since: NOTIFY_STATS_SINCE, providers };
+}
+
 // Fires the same event to every ENABLED provider independently — one
 // provider being misconfigured (bad bot token, dead topic) must never
 // silently block the other from delivering. Only surfaces an error up to
@@ -6872,24 +7180,24 @@ async function sendEventNotification(idx, p, ev, st) {
   }
   const jobs = [];
   if (nf.ntfyEnabled) {
-    jobs.push(sendNtfy({
+    jobs.push(countedSend("ntfy", "ntfy.sh", sendNtfy({
       topic: nf.ntfyTopic, title: p.name, message, image,
       iconUrl: "http://" + lanAddr() + "/snapcon-icon-512.png"
-    }).catch(e => { throw new Error("ntfy.sh: " + e.message); }));
+    })));
   }
   if (nf.telegramEnabled) {
     // Telegram has no separate "title" field the way ntfy does — fold the
     // printer name into the message text instead.
-    jobs.push(sendTelegram({ botToken: nf.telegramBotToken, chatId: nf.telegramChatId, message: p.name + ": " + message, image })
-      .catch(e => { throw new Error("Telegram: " + e.message); }));
+    jobs.push(countedSend("telegram", "Telegram",
+      sendTelegram({ botToken: nf.telegramBotToken, chatId: nf.telegramChatId, message: p.name + ": " + message, image })));
   }
   if (nf.webhookEnabled) {
     // sendWebhook already redacts its own errors; the prefix stays generic so
     // the destination is never named in a failure line either.
-    jobs.push(sendWebhook({
+    jobs.push(countedSend("webhook", "Webhook", sendWebhook({
       url: nf.webhookUrl, format: nf.webhookFormat, printerName: p.name,
       message, event: ev, st, image
-    }).catch(e => { throw new Error("Webhook: " + e.message); }));
+    })));
   }
   const results = await Promise.allSettled(jobs);
   const failed = results.filter(r => r.status === "rejected");
@@ -6905,7 +7213,9 @@ async function sendEventNotification(idx, p, ev, st) {
 // when a print crosses one of the configured percentages. Reads CFG live, so
 // settings changes apply without a restart.
 const NOTIFY_POLL_MS = 30 * 1000;
-const NOTIFY_STATE = new Map();   // printer url -> { state, filename, progress, milestones:Set }
+// Keyed by printer id, never by url: printers with no url, or two sharing an
+// address, would otherwise read and overwrite each other's last state.
+const NOTIFY_STATE = new Map();   // printer id -> { state, filename, progress, milestones:Set }
 const DEFAULT_MILESTONES = [25, 50, 75];
 
 // ---- A queue print the printer went idle on (docs/TODO.md §34) ----
@@ -7015,7 +7325,7 @@ async function notifyTick() {
       queueStore.setReconciliationPending(p.id, false);
     }
 
-    const prev = NOTIFY_STATE.get(p.url);
+    const prev = NOTIFY_STATE.get(p.id);
     const cur = {
       state: st.state, filename: st.filename, progress: st.progress || 0,
       milestones: prev ? prev.milestones : new Set()
@@ -7033,10 +7343,10 @@ async function notifyTick() {
       // and seed already-passed milestones so we don't fire a burst of stale
       // notifications for a print that's been running for hours.
       milestones.forEach(m => { if (cur.progress * 100 >= m) cur.milestones.add(m); });
-      NOTIFY_STATE.set(p.url, cur);
+      NOTIFY_STATE.set(p.id, cur);
       return;
     }
-    NOTIFY_STATE.set(p.url, cur);
+    NOTIFY_STATE.set(p.id, cur);
 
     // Audit: printer-observed, not SnapCon-attributable — userId/userLabel
     // both null, same as any other action that happened directly on the
@@ -7047,7 +7357,7 @@ async function notifyTick() {
     // for a start ROUTE_STARTED_PRINT never saw at all, i.e. one that began
     // directly on the printer's own screen.
     if (newJob) {
-      if (!ROUTE_STARTED_PRINT.delete(p.url)) {
+      if (!ROUTE_STARTED_PRINT.delete(p.id)) {
         const auditRef = auditLog.log({ category: "job", event: "print-started", printerId: p.id, printerName: p.name, detail: { file: st.filename } });
         // Print history (M7): a job SnapCon did not start, linked by name.
         const startedAt = Date.now();
@@ -7151,6 +7461,10 @@ setInterval(notifyTick, NOTIFY_POLL_MS).unref();
 // printer as visible to them (utilization/routes.js).
 utilization.registerRoutes(app, { requireAuth, getConfig: () => CFG.utilization, getPrinters: () => PRINTERS, printerVisibleTo });
 notifyTick();   // prime NOTIFY_STATE at startup (first sight never notifies)
+
+// Delivery counts for Settings > Notifications. Admin only, like the settings
+// they sit beside: a failure's text can name a chat or a topic.
+app.get("/api/notify-stats", requireAdmin, (req, res) => { res.json(notifyStats()); });
 
 app.post("/api/notify-test", requireAdmin, async (req, res) => {
   const b = req.body || {};

@@ -73,7 +73,7 @@ test("every E-Stop button render path is gated on the capability", () => {
 
 test("a disabled E-Stop explains itself rather than leaving the operator guessing", () => {
   for (const l of estopButtonLines()) {
-    assert.match(l, /action_estop_unsupported_title/,
+    assert.match(l, /action_estop_unavailable_title/,
       "CLAUDE.md section 5: a disabled control carries a title saying why");
   }
 });
@@ -86,13 +86,24 @@ test("the E-Stop button is still disabled by the existing permission gate", () =
 
 // ---- the copy has to exist in the shipped locales ----
 
+// The explanation has to be true of every printer that shows it. The first
+// text said the firmware "acknowledges the command without halting", which
+// describes a FlashForge with a control port; a Creator 5 has no stop command
+// at all (its connector's header). The text now gives the one reason both
+// share, under a new name: an installed language file keeps the texts it has.
 for (const loc of ["en", "es"]) {
-  test(`${loc}.json carries the unsupported-e-stop title`, () => {
+  test(`${loc}.json carries the unavailable-e-stop title, and it claims nothing about the firmware`, () => {
     const j = JSON.parse(fs.readFileSync(path.join(ROOT, "locales-default", loc + ".json"), "utf8"));
-    const s = j.printer && j.printer.action_estop_unsupported_title;
-    assert.ok(s && String(s).trim(), "missing printer.action_estop_unsupported_title");
+    const s = j.printer && j.printer.action_estop_unavailable_title;
+    assert.ok(s && String(s).trim(), "missing printer.action_estop_unavailable_title");
+    assert.doesNotMatch(s, /firmware|acknowledg|acepta el comando/i);
+    assert.match(s, /SnapCon/);
+    assert.equal(j.printer.action_estop_unsupported_title, undefined, "the old text is no longer shipped");
   });
 }
+test("no place in the page still shows the old explanation", () => {
+  assert.equal(appSrc.includes("action_estop_unsupported_title"), false);
+});
 
 // Deliberately NOT an absolute number. An earlier version of this asserted
 // "> 52" — the working tree's value on the day it was written — which says

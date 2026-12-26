@@ -43,10 +43,11 @@ const OWNER = {
     "--ink": "#F1F3F5", "--ink-dim": "#AEB5BE", "--ink-faint": "#8B929C", "--busy": "#4FB8B0", "--ok": "#78C79A", "--complete": "#78C79A",
     "--paused": "#E0B563", "--bad": "#FF8A8A", "--idle": "#9BA3AE", "--signal": "#E0B563", "--tb-bg": "#191B1E", "--tb-accent": "#9AB9D4",
     "--tb-active-bg": "rgba(155,163,174,0.16)", "--tb-active-text": "#F1F3F5", "--tb-badge-text": "#111214", "--brand": "#9AB9D4", "--brand-ink": "#111214", "color-scheme": "dark" },
-  light: { "--chassis": "#FFF4D6", "--panel": "#FFFBEF", "--panel-2": "#FFFFFF", "--line": "#EFE2BC", "--line-soft": "#F3E8C8", "--line-2": "#F3E8C8",
-    "--ink": "#1D1B2C", "--ink-dim": "#6A6248", "--ink-faint": "#766E52", "--busy": "#263BAA", "--ok": "#1B6E46", "--complete": "#1B6E46",
-    "--paused": "#8A5300", "--bad": "#B42318", "--idle": "#6A6248", "--signal": "#8A5300", "--tb-bg": "#FFFBEF", "--tb-accent": "#263BAA",
-    "--tb-active-bg": "rgba(38,59,170,0.10)", "--tb-active-text": "#263BAA", "--tb-badge-text": "#FFFFFF", "--brand": "#263BAA", "--brand-ink": "#FFFFFF", "color-scheme": "light" },
+  // Day: the owner's palette of 2026-12-01 (test/uiRefreshDayPalette.test.js).
+  light: { "--chassis": "#F3F4F6", "--panel": "#FFFFFF", "--panel-2": "#F7F8FA", "--line": "#D5D9DF", "--line-soft": "#E3E6EA", "--line-2": "#E3E6EA",
+    "--ink": "#16181C", "--ink-dim": "#4B5360", "--ink-faint": "#667080", "--busy": "#0F766E", "--ok": "#1F7A4D", "--complete": "#1F7A4D",
+    "--paused": "#8A5A00", "--bad": "#B42318", "--idle": "#5B6470", "--signal": "#8A5A00", "--tb-bg": "#FFFFFF", "--tb-accent": "#2F5D86",
+    "--tb-active-bg": "rgba(91,100,112,0.12)", "--tb-active-text": "#16181C", "--tb-badge-text": "#FFFFFF", "--brand": "#2F5D86", "--brand-ink": "#FFFFFF", "color-scheme": "light" },
 };
 
 test("the owner's values, and the derived top-bar tokens, are what refresh.css sets", () => {

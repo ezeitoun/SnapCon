@@ -39,18 +39,34 @@ async function fetchTimeout(url, ms, opts) {
 // code:0 = success (confirmed against the reference emulator's
 // create_success_response/create_error_response), anything else is a
 // user-showable error via `message`.
+//
+// ONE time limit for the whole exchange: the wait for the answer and the
+// reading of it. fetchTimeout bounds only the first, so a printer that sent
+// its headers and then stalled left status, start, pause, resume, cancel and
+// eject waiting for ever (fetchJSONTimeout in http-utils.js is the same rule
+// for the Klipper printers). An answer cut off by the limit is reported the
+// way an unreachable printer is.
 async function ffPost(p, path, extraBody, ms = 5000) {
   const body = JSON.stringify({ serialNumber: p.serial || "", checkCode: p.verificationCode || "", ...extraBody });
-  let r;
+  const ctrl = new AbortController();
+  const id = setTimeout(() => ctrl.abort(), ms);
   try {
-    r = await fetchTimeout(baseUrl(p) + path, ms, { method: "POST", headers: { "Content-Type": "application/json" }, body });
-  } catch (e) {
-    throw new Error("Could not reach " + p.name + ": " + e.message);
-  }
-  if (!r.ok) throw new Error("FlashForge HTTP " + r.status);
-  const j = await r.json();
-  if (j.code !== 0) throw new Error(j.message || "FlashForge error " + j.code);
-  return j;
+    let r;
+    try {
+      r = await fetch(baseUrl(p) + path, { method: "POST", headers: { "Content-Type": "application/json" }, body, signal: ctrl.signal });
+    } catch (e) {
+      throw new Error("Could not reach " + p.name + ": " + e.message);
+    }
+    if (!r.ok) throw new Error("FlashForge HTTP " + r.status);
+    let j;
+    try { j = await r.json(); }
+    catch (e) {
+      if (ctrl.signal.aborted) throw new Error("Could not reach " + p.name + ": " + e.message);
+      throw e;
+    }
+    if (j.code !== 0) throw new Error(j.message || "FlashForge error " + j.code);
+    return j;
+  } finally { clearTimeout(id); }
 }
 
 const ffDetail = p => ffPost(p, "/detail", {}, 3500).then(j => j.detail || {});

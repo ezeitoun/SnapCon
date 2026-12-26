@@ -16,6 +16,7 @@ const REGISTRY = {
   "creality-klipper": () => require("./creality-klipper"),
   "flashforge-adventurer": () => require("./flashforge-adventurer"),
   "flashforge-ad5x": () => require("./flashforge-ad5x"),
+  "flashforge-creator5": () => require("./flashforge-creator5"),
   "bambu-lab": () => require("./bambu-lab"),
   "simulator": () => require("./dummy-simulator"),
   "virtual-u1": () => require("./virtual-u1")
@@ -34,7 +35,11 @@ function getConnector(type) {
 function listConnectorTypes() {
   return Object.keys(REGISTRY).map(type => {
     const c = getConnector(type);
-    return { type, label: c.label || type, brand: c.brand || c.label || type, capabilities: c.capabilities, address: getAddress(type), virtual: isVirtualType(type), virtualOptions: c.virtualOptions || null };
+    return { type, label: c.label || type, brand: c.brand || c.label || type, capabilities: c.capabilities, address: getAddress(type), virtual: isVirtualType(type), virtualOptions: c.virtualOptions || null,
+      // Which of the three print options are on for a printer nothing is saved
+      // for (only Bambu Lab says any: auto-level). Settings shows a new row's
+      // switches from it.
+      printOptionDefaults: c.printOptionDefaults || null };
   });
 }
 

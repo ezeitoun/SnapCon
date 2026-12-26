@@ -47,6 +47,13 @@ const MQTT_USER = "bblp";
 // wrong; the scheme is only used to compose the stored canonical URL.
 exports.address = { scheme: "http", defaultPort: MQTT_PORT, portEditable: false, required: true };
 
+// The print options that are ON for a printer nothing is saved for. Bed
+// levelling was part of every start before it became a choice; a printer set
+// up before that, or added without touching the switch, keeps it. Read by the
+// server (printOptionDefault: the default the print dialogs start from, and
+// why an "off" is saved) and, through the list of connectors, by Settings.
+exports.printOptionDefaults = { autoLevel: true };
+
 exports.capabilities = {
   camera: false, cameraSnapshot: false, cameraStream: false,
   filamentHeads: true, headMapping: true,
@@ -63,10 +70,15 @@ exports.capabilities = {
   // is the plate that prints (see startPrintFile).
   plateSelect: true,
   excludeObject: false,
-  // Off until each flag's effect is verified on hardware — the verified start
-  // payload is sent as captured instead of exposing switches that may do
-  // nothing.
-  autoLevel: false, flowCalibration: false, timelapse: false,
+  // The operator's to choose, as on a U1 (owner, 2026-12-10): project_file
+  // carries them as bed_leveling, flow_cali and timelapse (startPrintFile).
+  // Until then every start carried bed levelling on and the other two off,
+  // the payload watched working on a P2S; that is still what a start carries
+  // where nothing is chosen and nothing is saved (printOptionDefaults).
+  // Not watched on a printer yet: flow calibration and time-lapse switched on,
+  // and bed levelling switched off. A plain .gcode takes none of them: its
+  // command carries the file name alone.
+  autoLevel: true, flowCalibration: true, timelapse: true,
   unloadFilament: false, setColor: false,
   firmwareInfo: true, firmwareDeploy: false, health: false, fileSync: false, inventory: false,
   discovery: false, webUi: false,
@@ -178,6 +190,54 @@ function unitLabel(id) {
   return id < 26 ? String.fromCharCode(65 + id) : "AMS" + (id + 1);
 }
 
+// ---- printers that swap nozzles ---------------------------------------------
+// [live: a P3C, 2026-12-10, test/fixtures/bambu-p3c-report.js] One toolhead
+// that swaps between seven nozzles, each with its own filament. It reports:
+//   - device.nozzle.info: the parked nozzles as ids 16 to 22, the mounted one
+//     as id 0 (same serial, with the addr_id of its place). Each nozzle's
+//     `snow` names the filament slot that feeds it, as (unit << 8) | slot.
+//   - ams.ams: one unit, id 33, whose seven slots are those filaments. Its bit
+//     in ams_exist_bits is not where an AMS's is ("4000"), and tray_exist_bits
+//     read the same with all seven loaded, with five, and with none [two
+//     P3C printers, 2026-12-25]: neither bitfield is used for it.
+//   - an empty slot [same two printers]: its entry stays, with an empty
+//     tray_type and the colour "00000000", and its nozzle names no slot (the
+//     slot's byte of `snow` is 255), though the nozzle can keep the colour it
+//     last printed.
+//   - vir_slot: seven entries with no filament. Placeholders, not spools.
+// Every other printer lists its nozzles as id 0, or 0 and 1 (the captured P2S,
+// the H2D and H2S samples), so nothing below applies to them.
+const PARKED_NOZZLE_ID_MIN = 16;
+
+// The ids of the filament units that feed a row of parked nozzles, or null for
+// a printer that has no such row. Only what is asked is "is there a parked
+// nozzle, and where does it take its filament": the connector keeps list
+// entries by id, so a nozzle the printer stopped listing can still be here.
+function nozzleRackUnits(print) {
+  const info = print && print.device && print.device.nozzle && print.device.nozzle.info;
+  if (!Array.isArray(info)) return null;
+  let parked = 0;
+  const units = new Set();
+  for (const n of info) {
+    const id = toNum(n && n.id);
+    if (id == null || id < PARKED_NOZZLE_ID_MIN) continue;
+    parked++;
+    const snow = toNum(n.snow);
+    if (snow != null && snow >= 0 && (snow & 0xff) !== 0xff) units.add((snow >> 8) & 0xff);
+  }
+  if (!parked) return null;
+  // A nozzle with no filament names no slot, so a rack whose slots are all
+  // empty names no unit at all (that printer showed no lanes). The rack's own
+  // units are also the ones the printer lists under a number that is neither
+  // an AMS's (0 to 3) nor an AMS HT's (128 and up): 33 on both printers seen.
+  const listed = print.ams && Array.isArray(print.ams.ams) ? print.ams.ams : [];
+  for (const u of listed) {
+    const id = toNum(u && u.id);
+    if (id != null && id > 3 && id < 128) units.add(id);
+  }
+  return units;
+}
+
 // Every AMS slot, then the external holder, flattened into the `heads` array
 // the fleet card renders, plus `activeExt` — the index of the slot feeding the
 // nozzle.
@@ -192,9 +252,33 @@ function decodeHeads(print, { externalSpool = true } = {}) {
   const ams = (print && print.ams) || {};
   const amsExist = parseHexBits(ams.ams_exist_bits);
   const trayExist = parseHexBits(ams.tray_exist_bits);
+  // A printer that swaps nozzles: each nozzle's own filament slot is a lane,
+  // numbered as the nozzles stand in their row. Whether a slot holds filament
+  // is read from the slot itself here (see nozzleRackUnits on the bitfields).
+  // A lane can be chosen for a print: it says which unit and slot it is on
+  // the printer (`lane`), which is what a start names it by (applyHeadMapping).
+  // It is not an AMS tray, so it has no `tray` number.
+  const rack = nozzleRackUnits(print);
+  if (rack) {
+    const feeding = (Array.isArray(ams.ams) ? ams.ams : [])
+      .map(u => ({ u, id: toNum(u && u.id) }))
+      .filter(x => x.id != null && rack.has(x.id))
+      .sort((a, b) => a.id - b.id);
+    for (const { u, id } of feeding) {
+      const trays = (Array.isArray(u.tray) ? u.tray : [])
+        .map(tray => ({ tray, slot: toNum(tray && tray.id) }))
+        .filter(x => x.slot != null && x.slot >= 0)
+        .sort((a, b) => a.slot - b.slot);
+      for (const { tray, slot } of trays) {
+        index.set(id + ":" + slot, heads.length);
+        heads.push(trayToHead(tray, !!(tray && tray.tray_type), String(heads.length + 1), { mappable: true, tray: null, lane: { unit: id, slot } }));
+      }
+    }
+  }
   const units = (Array.isArray(ams.ams) ? ams.ams : [])
     .map(u => ({ u, id: toNum(u && u.id) }))
     .filter(x => x.id != null && x.id >= 0)
+    .filter(x => !(rack && rack.has(x.id)))
     .filter(x => amsExist == null || bitSet(amsExist, x.id >= 128 ? 4 + (x.id - 128) : x.id))
     .sort((a, b) => a.id - b.id);
   for (const { u, id } of units) {
@@ -215,7 +299,9 @@ function decodeHeads(print, { externalSpool = true } = {}) {
 
   // Hidden lanes are still indexed below, so activeExt keeps pointing at the
   // right slot; they are simply not rendered.
-  const ext = !externalSpool ? [] : (Array.isArray(print && print.vir_slot) && print.vir_slot.length
+  // On a printer that swaps nozzles these entries are empty placeholders, one
+  // per nozzle, not spool holders: none is drawn.
+  const ext = (!externalSpool || rack) ? [] : (Array.isArray(print && print.vir_slot) && print.vir_slot.length
     ? print.vir_slot
     : (print && print.vt_tray && typeof print.vt_tray === "object" ? [print.vt_tray] : []));
   const dual = ext.length > 1;
@@ -275,9 +361,22 @@ function activeSlotIndex(print, index) {
 // Flat nozzle_temper/bed_temper first: those are the fields the P2S was
 // verified to populate. The packed device.* values are a fallback for the H2
 // series, which reports temperatures only there.
+//
+// A printer that swaps nozzles is the other way round: its flat fields follow
+// some other nozzle (116 / 80 and 185 / 80 were read on a P3C printing at 220),
+// and the toolhead's packed value is the mounted nozzle's.
 function activeHotend(print) {
+  if (nozzleRackUnits(print)) {
+    const mounted = extruderTemp(print);
+    if (mounted) return mounted;
+  }
   const temp = toNum(print && print.nozzle_temper);
   if (temp != null) return { temp: Math.round(temp), target: Math.round(toNum(print.nozzle_target_temper) || 0) };
+  return extruderTemp(print);
+}
+
+// The active extruder's packed temperature, or null where there is none.
+function extruderTemp(print) {
   const ext = print && print.device && print.device.extruder;
   if (ext && Array.isArray(ext.info) && ext.info.length) {
     const active = ((toNum(ext.state) || 0) >> 4) & 0xf;
@@ -957,7 +1056,11 @@ function getCapabilities(p) {
     control: developerMode !== "off",
     developerMode,
     verifiedModel: !(c.version && c.version.model) || VERIFIED_MODELS.has(c.version.model),
-    model: (c.version && c.version.model) || null
+    model: (c.version && c.version.model) || null,
+    // A printer that swaps nozzles (see nozzleRackUnits): the page draws its
+    // filament as a spool per nozzle, and is told so by this, never by a brand
+    // or a model name. Given only once the printer has reported such a row.
+    ...(c.haveBaseline && nozzleRackUnits(c.status) ? { nozzleRack: true } : {})
   };
 }
 module.exports.getCapabilities = getCapabilities;
@@ -1047,13 +1150,35 @@ module.exports.bedTemp = async (p, t) => {
 const MAPPING_TTL_MS = 5 * 60 * 1000;
 const mappings = new Map();   // printer id -> { file, plate, ams_mapping, at }
 const UNUSED = -1;
+// The same, as a pair of unit and slot (ams_mapping2). A printer reports an
+// unused filament as 65535 in its own `mapping`, which packs a pair as
+// (ams_id << 8) | slot_id.
+// [seen on a P3C, 2026-12-13] A print its owner sent from SnapCon, of a plate
+// that uses seven of the file's eight filaments: the printer reported 65535
+// for the one sent as this pair and the chosen lane for each of the others.
+const UNUSED_PAIR = { ams_id: 255, slot_id: 255 };
 
 module.exports.applyHeadMapping = async (p, tools, map, prefs, opts = {}) => {
   const c = connFor(p);
   const heads = c && c.haveBaseline ? decodeHeads(c.status).heads : [];
   const order = (Array.isArray(tools) && tools.length ? tools : Object.keys(map || {})).map(Number).sort((a, b) => a - b);
   if (order.some(f => !Number.isInteger(f) || f < 0 || f > 31)) throw new Error("That filament mapping does not belong to this file.");
-  const ams_mapping = order.length ? new Array(order[order.length - 1] + 1).fill(UNUSED) : [];
+  // No filament chosen: the server passes the print options of every start,
+  // also one with no trays picked. Options are not a choice of trays, so
+  // nothing is kept: a project is then refused by startPrintFile as it always
+  // was, a plain .gcode starts without any of this, and a choice made before
+  // stays as it is.
+  if (!order.length) return;
+  const ams_mapping = new Array(order[order.length - 1] + 1).fill(UNUSED);
+  // A printer that swaps nozzles reads the choice as pairs of unit and slot,
+  // one for each filament of the file (ams_mapping2).
+  // [seen on a P3C, 2026-12-13] Given two different orders in one start, one as
+  // pairs and one in the plain list, it reported the order given as pairs.
+  // The plain list goes with it as in the starts it accepted: the lane's
+  // number. Built only where a lane is chosen, so a printer with an AMS is
+  // sent what it always was.
+  const pairs = ams_mapping.map(() => ({ ...UNUSED_PAIR }));
+  let lanes = false;
   for (const filament of order) {
     const head = Number((map || {})[filament]);
     const slot = heads[head];
@@ -1063,14 +1188,31 @@ module.exports.applyHeadMapping = async (p, tools, map, prefs, opts = {}) => {
     if (slot && slot.mappable === false) {
       throw new Error(`Printing from the external spool is not supported for Bambu Lab printers in this beta yet. Choose an AMS tray.`);
     }
+    if (slot && slot.lane) {
+      lanes = true;
+      pairs[filament] = { ams_id: slot.lane.unit, slot_id: slot.lane.slot };
+      ams_mapping[filament] = slot.lane.slot;
+      continue;
+    }
     const tray = slot ? slot.tray : head;
     if (!Number.isInteger(tray) || tray < 0 || tray > 15) {
       throw new Error(`That tray cannot be used for printing on ${p.name}.`);
     }
     ams_mapping[filament] = tray;
+    // Beside a lane (a printer with both; not seen): the tray as its pair.
+    pairs[filament] = { ams_id: tray >> 2, slot_id: tray & 3 };
   }
-  mappings.set(String(p.id), { file: opts.file || null, plate: plateOf(opts.plate), ams_mapping, at: Date.now() });
+  // prefs: what was chosen for this one print ({ autoLevel, flowCalibrate,
+  // timelapse }, each a boolean or absent). Kept with the mapping, because the
+  // one command that starts the print carries both.
+  mappings.set(String(p.id), { file: opts.file || null, plate: plateOf(opts.plate), ams_mapping, ...(lanes ? { ams_mapping2: pairs } : {}), prefs: prefs || {}, at: Date.now() });
 };
+
+// One print option: what was chosen for this print, else what is saved for the
+// printer, else what every start carried before it was a choice.
+function printOption(chosen, saved, fallback) {
+  return typeof chosen === "boolean" ? chosen : typeof saved === "boolean" ? saved : fallback;
+}
 
 // A plate number, or null when none was given.
 function plateOf(v) { const n = Number(v); return Number.isInteger(n) && n >= 1 ? n : null; }
@@ -1118,6 +1260,13 @@ module.exports.uploadFile = async (p, localPath, name, job = {}) => {
       if (e && e.started) {
         try { await ftp.remove(name); }
         catch (cleanupError) { console.log(`[Bambu] ${p.name} could not remove the incomplete ${name}: ${cleanupError.message}`); }
+      }
+      // [seen on a P3C, 2026-12-10] With no USB drive in it the printer
+      // refused every file with "553 Could not create file", and took the same
+      // file once a drive was in. Its answer alone tells an operator nothing,
+      // so what to check goes with it. The same error otherwise.
+      if (e && e.code === "ESTOR" && e.reply === 553 && !e.started) {
+        e.message += " Check that the printer has a USB drive or a memory card in it: a P3C refuses a file this way without one.";
       }
       throw e;
     }
@@ -1186,9 +1335,11 @@ module.exports.verifyUpload = async (p, name, localPath, { localSize: knownSize 
 // watched working here.)
 //
 // A sliced .3mf goes through `project_file`, which carries everything at once:
-// the plate, the file, and which tray feeds each filament. Those flags are
-// exactly the payload verified on a P2S — SnapCon's own print-option switches
-// stay hidden for Bambu until each one's effect has been watched on hardware.
+// the plate, the file, which tray feeds each filament, and the print options:
+// bed levelling, flow calibration and time-lapse, each chosen for this print,
+// saved for the printer, or as every start carried them before they were
+// choices (printOption). Vibration calibration and first-layer inspection are
+// not offered and stay as in the payload verified on a P2S.
 // opts.plate: which plate of the project to print (default 1). The server
 // checks the file holds that sliced plate before sending anything.
 module.exports.startPrintFile = async (p, name, opts = {}) => {
@@ -1202,19 +1353,22 @@ module.exports.startPrintFile = async (p, name, opts = {}) => {
   if (!mapping) {
     throw new Error(`Choose which AMS tray feeds each filament of plate ${plate} before printing ${name} on ${p.name}.`);
   }
+  const prefs = mapping.prefs || {}, DEFAULTS = module.exports.printOptionDefaults;
   await sendCommand(c, {
     command: "project_file",
     param: `Metadata/plate_${plate}.gcode`,
     subtask_name: String(name).replace(/\.gcode\.3mf$|\.3mf$/i, ""),
     url: `ftp:///${name}`,
     bed_type: "auto",
-    bed_leveling: true,
-    flow_cali: false,
+    bed_leveling: printOption(prefs.autoLevel, p.autoLevel, DEFAULTS.autoLevel),
+    flow_cali: printOption(prefs.flowCalibrate, p.flowCalibrate, false),
     vibration_cali: true,
     layer_inspect: false,
-    timelapse: false,
+    timelapse: printOption(prefs.timelapse, p.timelapse, false),
     use_ams: true,
     ams_mapping: mapping.ams_mapping,
+    // Only for a printer that swaps nozzles (applyHeadMapping).
+    ...(mapping.ams_mapping2 ? { ams_mapping2: mapping.ams_mapping2 } : {}),
     profile_id: "0", project_id: "0", subtask_id: "0", task_id: "0"
   }, { timeoutMs: 20000 });
   mappings.delete(String(p.id));

@@ -51,13 +51,31 @@ test("detail line: unknown total says what has been sent; nothing sent yet says 
 
 // ---- failure reasons ----
 
+test("a file the printer refused: what the printer said is shown with it", () => {
+  // The card said only "The printer refused the file". A FlashForge Creator 5
+  // holding a cancelled job says "Printer is busy", which is what the operator
+  // needs to read.
+  const r = (m, d) => call("uploadFailureReason", "UPLOAD_REJECTED", m, d);
+  assert.equal(r("Printer is busy"), "fleet.upload.reason_rejected_because(reason=Printer is busy)");
+  assert.equal(r("  Printer is busy \n"), "fleet.upload.reason_rejected_because(reason=Printer is busy)");
+  // Nothing said, or only the connector's own stand-in for nothing: as before.
+  assert.equal(r(""), "fleet.upload.reason_rejected");
+  assert.equal(r(undefined), "fleet.upload.reason_rejected");
+  assert.equal(r("Upload failed"), "fleet.upload.reason_rejected");
+  // What a printer says is not ours to trust for length.
+  const long = r("x".repeat(400));
+  assert.equal(long, "fleet.upload.reason_rejected_because(reason=" + "x".repeat(160) + "…)");
+  // The FlashForge screen hint still follows.
+  assert.equal(r("Printer is busy", { printerPrompt: true }), "fleet.upload.reason_rejected_because(reason=Printer is busy). fleet.upload.ff_prompt");
+});
+
 test("failure reasons in plain words, from the job's error code; the raw message otherwise", () => {
   const r = (c, m) => call("uploadFailureReason", c, m);
   assert.equal(r("ECONNRESET", "socket hang up"), "fleet.upload.reason_lost_connection");
   assert.equal(r(null, "socket hang up"), "fleet.upload.reason_lost_connection");
   assert.equal(r("ETIMEDOUT"), "fleet.upload.reason_timeout");
   assert.equal(r("EHOSTUNREACH"), "fleet.upload.reason_unreachable");
-  assert.equal(r("UPLOAD_REJECTED", "Upload 413: too large"), "fleet.upload.reason_rejected");
+  assert.equal(r("UPLOAD_REJECTED", "Upload 413: too large"), "fleet.upload.reason_rejected_because(reason=Upload 413: too large)");
   assert.equal(r("NAS_UNREACHABLE"), "fleet.upload.reason_file_unreadable");
   assert.equal(r("EWHATEVER", "Something odd"), "Something odd");
   assert.equal(r(null, ""), "fleet.upload.reason_unknown");

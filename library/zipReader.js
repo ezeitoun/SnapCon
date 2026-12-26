@@ -190,7 +190,23 @@ function openZipSync(readAt, size, opts = {}) {
     if (start + en.compSize > size) throw new ZipError("ZIP_BAD_LOC", `${name}: data outside the file`);
     return inflate(en.compSize ? readAt(start, en.compSize) : Buffer.alloc(0), en);
   }
-  return { size, zip64: at.zip64Record != null, count: at.count, entries, read };
+  // The start of an entry, at most headBytes of it, however large the entry
+  // is (a plate's g-code inside a 3MF can be over 100 MB; its header is in the
+  // first tens of kilobytes). No more compressed bytes are fetched than the
+  // head asked for, and the head is inflated as a partial read, as the
+  // asynchronous reader's head read is: no size or CRC check, which need the
+  // whole entry.
+  function readHead(name, { headBytes = 1024 * 1024 } = {}) {
+    const en = entries.get(name);
+    if (!en) throw new ZipError("ZIP_NO_ENTRY", `no entry ${name}`);
+    checkEntry(en, null);
+    const want = Math.max(1, Math.min(Number(headBytes) || 0, 16 * 1024 * 1024));
+    const start = dataStart(readAt(en.localOffset, 30), en);
+    if (start + en.compSize > size) throw new ZipError("ZIP_BAD_LOC", `${name}: data outside the file`);
+    const len = Math.min(en.compSize, want);
+    return inflate(len ? readAt(start, len) : Buffer.alloc(0), en, { partial: true, maxOut: want });
+  }
+  return { size, zip64: at.zip64Record != null, count: at.count, entries, read, readHead };
 }
 
 module.exports = { openZipAsync, openZipSync, inflate, ZipError, parseTail, parseCentralDirectory };

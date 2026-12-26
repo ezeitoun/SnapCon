@@ -52,3 +52,33 @@ test("a head read of a highly compressible entry inflates only its head, never t
   assert.ok(Date.now() - t0 < 2000);
   assert.equal(out.toString("utf8", 0, 10), "<vertex/>\n");
 });
+
+// ---- the synchronous reader's head read (threemf.js: the start of a plate's g-code) ----
+
+test("the synchronous reader reads just the start of an entry, however large the entry is", () => {
+  // A plate's g-code inside a 3MF can be over 100 MB (seen: 113 MB in a
+  // FlashForge Creator 5 file); its header is in the first tens of kilobytes.
+  const header = "; HEADER_BLOCK_START\n; filament_colour = #26A69A;#030305\n; HEADER_BLOCK_END\n";
+  const body = Buffer.alloc(8 * 1024 * 1024, "G1 X1 Y1 E0.1\n");
+  const plate = Buffer.concat([Buffer.from(header), body]);
+  for (const deflate of [true, false]) {
+    const zip = syncOpen(buildZip([{ name: "Metadata/plate_1.gcode", data: plate, deflate }, { name: "small.txt", data: Buffer.from("tiny"), deflate }]));
+    const head = zip.readHead("Metadata/plate_1.gcode", { headBytes: 4096 });
+    assert.ok(head.length > 0 && head.length <= 4096, `${head.length} bytes (${deflate ? "deflated" : "stored"})`);
+    assert.equal(head.toString("utf8", 0, header.length), header);
+    // An entry smaller than the head asked for comes back whole.
+    assert.equal(zip.readHead("small.txt", { headBytes: 4096 }).toString(), "tiny");
+    // The whole-entry read still refuses what is over its limit: the head read is the way in.
+    assert.throws(() => zip.read("Metadata/plate_1.gcode", { maxBytes: 1024 * 1024 }), e => e.code === "ZIP_ENTRY_TOO_LARGE");
+  }
+});
+
+test("a head read refuses what the whole read refuses: a missing entry, an encrypted one, data outside the file", () => {
+  const zip = syncOpen(buildZip([{ name: "a.txt", data: Buffer.from("hello"), deflate: true }]));
+  assert.throws(() => zip.readHead("nope.txt"), e => e.code === "ZIP_NO_ENTRY");
+  zip.entries.get("a.txt").encrypted = true;
+  assert.throws(() => zip.readHead("a.txt"), e => e.code === "ZIP_ENCRYPTED");
+  zip.entries.get("a.txt").encrypted = false;
+  zip.entries.get("a.txt").compSize = 10 ** 9;
+  assert.throws(() => zip.readHead("a.txt"), e => e.code === "ZIP_BAD_LOC");
+});

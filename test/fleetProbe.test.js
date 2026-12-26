@@ -301,7 +301,15 @@ testT("every module: only the fleet route uses the display path; every decision 
     assert.ok(s.at > fleetAt && s.at < fleetEnd, "probeForDisplay only inside GET /api/fleet");
   }
   const callers = sites("probeCached").map(ownerOf).sort();
-  assert.deepEqual(callers, ["/api/health", "/api/printer-file-delete", "assertNotActiveJobFile", "firmwareDeployBlockedBy", "isPrinterIdle",
+  // /api/local/activity (2026-12-04): its fleet picture is what a restart is
+  // decided on and compared against, so it is a decision, not a display.
+  // /api/print (2026-12-11): whether a send is refused up front because the
+  // printer would refuse the file as it is now (a connector's uploadBlocked: a
+  // FlashForge Creator 5 holding a cancelled job). A decision about a send.
+  // clearPlatePromptForPrint (2026-12-13): whether a printer holds a finished
+  // job that a print may clear, and whether it let the job go afterwards. A
+  // decision about a start, made only for a printer with that setting on.
+  assert.deepEqual(callers, ["/api/health", "/api/local/activity", "/api/print", "/api/printer-file-delete", "assertNotActiveJobFile", "clearPlatePromptForPrint", "clearPlatePromptForPrint", "firmwareDeployBlockedBy", "isPrinterIdle",
     "notifyTick", "probeFirmware", "reconcileDeferred", "sweepStagedFiles"].sort(),
     "the authoritative callers (update this list only with a reviewed reason)");
   const src = fs.readFileSync(path.join(root, "server.js"), "utf8");

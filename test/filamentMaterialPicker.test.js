@@ -109,6 +109,22 @@ test("materialOptionsHtml: no keep-as-is option is offered once the load is reco
   assert.doesNotMatch(html, /value="-1"/);
 });
 
+test("materialOptionsHtml: materials stored with no maker are listed plainly, with no empty group heading", () => {
+  // A FlashForge Creator 5 stores a material's name and nothing else, so its
+  // table has no vendor to group under. An <optgroup label=""> would show as a
+  // blank line above the list.
+  const plain = [{ vendor: "", type: "PLA", subType: "" }, { vendor: "", type: "PETG", subType: "" }, { vendor: "", type: "TPU-95A", subType: "" }];
+  const html = call("materialOptionsHtml", plain, 1, null);
+  assert.equal(html.includes("optgroup"), false);
+  assert.equal(html, '<option value="0">PLA</option><option value="1" selected>PETG</option><option value="2">TPU-95A</option>');
+  // The loaded material of such a printer is found: its head reports no vendor either.
+  assert.equal(call("currentMaterialIndex", plain, { loaded: true, vendor: null, material: "PETG", sub: null }), 1);
+  // A table that mixes both keeps its named groups closed properly.
+  const mixed = [...plain.slice(0, 1), { vendor: "Generic", type: "ABS", subType: "" }, { vendor: "Generic", type: "ASA", subType: "" }];
+  assert.equal(call("materialOptionsHtml", mixed, -1, null, { offerKeep: false }),
+    '<option value="0">PLA</option><optgroup label="Generic"><option value="1">ABS</option><option value="2">ASA</option></optgroup>');
+});
+
 test("materialOptionsHtml: option text is escaped", () => {
   const html = call("materialOptionsHtml", MATERIALS, -1, '<img src=x onerror="alert(1)">');
   assert.doesNotMatch(html, /<img/);

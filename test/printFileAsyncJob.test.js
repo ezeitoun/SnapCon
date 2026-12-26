@@ -56,6 +56,8 @@ function harness({ mapFails = false, startFails = false, hold = false } = {}) {
   const calls = [];
   const env = {
     console: { log() {} },
+    // The job's log line names the printer's own defaults through this.
+    printOptionDefault: (p, k) => !!p[k],
     queuedFile: new Map([["p20", { name: FILE, status: "ready", ts: 1 }]]),
     saveQueuedFiles: () => calls.push("saveQueuedFiles"),
     ROUTE_STARTED_PRINT: new Set(),
@@ -124,7 +126,7 @@ test("success bookkeeping happens exactly once", async () => {
   assert.equal(h.calls.filter(c => c === "audit:print-started").length, 1);
   assert.equal(h.calls.filter(c => c === "saveQueuedFiles").length, 1);
   assert.equal(h.env.queuedFile.has("p20"), false, "printing the staged file clears the Loaded badge");
-  assert.ok(h.env.ROUTE_STARTED_PRINT.has(P.url), "suppresses notifyTick's duplicate print-started");
+  assert.ok(h.env.ROUTE_STARTED_PRINT.has(P.id), "suppresses notifyTick's duplicate print-started");
   assert.deepEqual(h.calls.filter(c => c.startsWith("library:")), ["library:printer_storage:42"], "one Print, from the printer's storage, with its audit row");
 });
 

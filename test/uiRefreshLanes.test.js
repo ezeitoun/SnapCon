@@ -92,9 +92,14 @@ test("the CSS: the action bar at the bottom, materials that wrap, no ellipsis an
 
 test("one place chooses each design; the new strings exist in both languages", () => {
   // One helper per card kind (cardLanesHtml, compactLanesHtml): the card
-  // builders and the tool-change redraw both go through it.
-  assert.match(appSrc, /function cardLanesHtml\(p, heads\)\{\n  return \(\/\* UI-REFRESH Part 5 \*\/uiRefresh\(\)\?afcLanesHtmlRefresh\(heads,p\.activeExt,p\.id,!!p\.capabilities\?\.unloadFilament,p\.state==='complete',p\.printerFamily\):afcLanesHtml\(/);
-  assert.match(appSrc, /function compactLanesHtml\(p\)\{\n  return \(uiRefresh\(\) \? compactSpoolTilesHtmlRefresh\(p\.heads,p\.activeExt,p\.id,!!p\.capabilities\?\.unloadFilament,p\.printerFamily\) : compactSpoolTilesHtml\(/);
+  // builders and the tool-change redraw both go through it. Whether a spool
+  // can be clicked is spoolActionable(p): a printer that can unload it or set
+  // its colour (test/spoolDialogColourOnly.test.js).
+  // Before the choice of design, a printer that swaps nozzles gets its own
+  // filament display (test/nozzleRackLanes.test.js); every other printer goes on
+  // to the line it always had.
+  assert.match(appSrc, /function cardLanesHtml\(p, heads\)\{\n  if\(nozzleRackLanes\(p\)\) return [^\n]+\n  return \(\/\* UI-REFRESH Part 5 \*\/uiRefresh\(\)\?afcLanesHtmlRefresh\(heads,p\.activeExt,p\.id,spoolActionable\(p\),p\.state==='complete',p\.printerFamily\):afcLanesHtml\(/);
+  assert.match(appSrc, /function compactLanesHtml\(p\)\{\n  if\(nozzleRackLanes\(p\)\) return [^\n]+\n  return \(uiRefresh\(\) \? compactSpoolTilesHtmlRefresh\(p\.heads,p\.activeExt,p\.id,spoolActionable\(p\),p\.printerFamily\) : compactSpoolTilesHtml\(/);
   assert.equal((appSrc.match(/afcLanesHtmlRefresh\(/g) || []).length, 2, "defined once, called once");
   assert.equal((appSrc.match(/compactSpoolTilesHtmlRefresh\(/g) || []).length, 2, "defined once, called once");
   for (const k of ["lane_active", "lane_loaded", "lane_last_used", "lane_empty"]) assert.ok(en.fleet.card[k] && es.fleet.card[k], k);

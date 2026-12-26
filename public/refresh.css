@@ -52,36 +52,36 @@ html.ui-refresh[data-theme="dark"]{
   color-scheme:dark;
 }
 html.ui-refresh[data-theme="light"]{
-  --chassis:#FFF4D6;
-  --panel:#FFFBEF;
-  --panel-2:#FFFFFF;
-  --line:#EFE2BC;
-  --line-soft:#F3E8C8;
-  --line-2:#F3E8C8;
-  --ink:#1D1B2C;
-  --ink-dim:#6A6248;
-  --ink-faint:#766E52;
-  --busy:#263BAA;
-  --ok:#1B6E46;
-  --complete:#1B6E46;
-  --paused:#8A5300;
+  --chassis:#F3F4F6;
+  --panel:#FFFFFF;
+  --panel-2:#F7F8FA;
+  --line:#D5D9DF;
+  --line-soft:#E3E6EA;
+  --line-2:#E3E6EA;
+  --ink:#16181C;
+  --ink-dim:#4B5360;
+  --ink-faint:#667080;
+  --busy:#0F766E;
+  --ok:#1F7A4D;
+  --complete:#1F7A4D;
+  --paused:#8A5A00;
   --bad:#B42318;
-  --idle:#6A6248;
-  --signal:#8A5300;
+  --idle:#5B6470;
+  --signal:#8A5A00;
   --offline:var(--idle);
-  --brand:#263BAA;
+  --brand:#2F5D86;
   --brand-ink:#FFFFFF;
-  --tb-bg:#FFFBEF;
-  --tb-accent:#263BAA;
-  --tb-active-bg:rgba(38,59,170,0.10);
-  --tb-active-text:#263BAA;
+  --tb-bg:#FFFFFF;
+  --tb-accent:#2F5D86;
+  --tb-active-bg:rgba(91,100,112,0.12);
+  --tb-active-text:#16181C;
   --tb-badge-text:#FFFFFF;
   --tb-text:var(--ink);
   --tb-text-2:var(--ink-dim);
   --tb-muted:var(--ink-dim);
   --tb-divider:var(--line);
-  --tb-divider-strong:#CEC29F;
-  --tb-hover:rgba(38,59,170,0.05);
+  --tb-divider-strong:#BEC4CC;
+  --tb-hover:rgba(91,100,112,0.06);
   --tb-menu:var(--panel);
   --tb-menu-border:var(--line);
   --tb-menu-shadow:0 12px 32px rgba(15,18,24,0.14);
@@ -109,7 +109,7 @@ html.ui-refresh[data-theme="dark"]{
   --btn-s-hi:rgba(255,255,255,0.06); --btn-s-hover:color-mix(in srgb,var(--panel-2) 94%,#fff);
 }
 html.ui-refresh[data-theme="light"]{
-  --btn-p-top:#3A50C4; --btn-p-bottom:#1F319A; --btn-p-ink:#FFFFFF; --btn-p-hi:#ffffff40; --btn-p-glow:#1F319A59;
+  --btn-p-top:#356995; --btn-p-bottom:#2A5378; --btn-p-ink:#FFFFFF; --btn-p-hi:#ffffff33; --btn-p-glow:transparent;
   --btn-ds-top:#C8352A; --btn-ds-bottom:#9E1D14; --btn-ds-ink:#FFFFFF; --btn-ds-border:transparent;
   --btn-s-hi:rgba(255,255,255,0.70); --btn-s-hover:color-mix(in srgb,var(--panel-2) 95%,var(--ink));
 }
@@ -332,7 +332,8 @@ html.ui-refresh .lib-thumb:focus-visible,
 html.ui-refresh .lib-cover-opt:has(input:focus-visible) .lib-well-sm,
 html.ui-refresh .uz-seg-opt input:focus-visible + span,
 html.ui-refresh .uz-bar:focus-visible,
-html.ui-refresh .uz-sort:focus-visible{ outline-color:var(--brand); }
+html.ui-refresh .uz-sort:focus-visible,
+html.ui-refresh .nzr button.nzr-lane:focus-visible .nzr-spool{ outline-color:var(--brand); }
 /* Spool lanes: the filament colour stays in the active lane's border, glow
    and tint (and the spool itself); the words are always theme ink. Empty
    lanes keep the dashed border but not the classic 55% opacity, which made
@@ -577,3 +578,53 @@ html.ui-refresh[data-theme="dark"] .prog-pct.amber{color:var(--ink); filter:none
 /* The temperature bars keep their heat colour, which is data; their glow is
    written inline with it (heatBarFillStyle), hence !important. */
 html.ui-refresh[data-theme="dark"] .stats-mini-fill{box-shadow:none !important;}
+
+/* TOUCH: a Compact card's filament rows a finger can hit (style.css has the
+   rest of the touch sizes; this row is the refresh's own). */
+@media (max-width:720px), (pointer:coarse){
+  html.ui-refresh body.compact .cc-tile.rf-chip{min-height:30px;}
+}
+
+/* ---------------------------------------------------------------------------
+   DAY PALETTE (owner, 2026-12-01; "Day palette" in docs/ui-refresh-changes.md)
+   Night's sibling: the same roles on a neutral light background. It replaces
+   the cream page and the indigo that served both Print and Printing. The
+   values are in Day's token blocks above; here are the tokens Night also has
+   of its own (the primary as --accent, Idle and Offline, the active slot's
+   outline, charts and tags) and the places a token cannot reach.
+   --------------------------------------------------------------------------- */
+html.ui-refresh[data-theme="light"]{--accent:#2F5D86; --st-idle:var(--idle); --st-offline:var(--idle); --lane-active:var(--idle);}
+html.ui-refresh[data-theme="light"]{
+  --uz-printing:#0F766E; --uz-running:#0B5A54; --uz-paused:#8A5A00; --uz-idle:#8A93A0; --uz-offline:#C3C8CF; --uz-unknown:#7D8FA3; --uz-error:#B42318;
+  --storage-gcode:#2F5D86; --storage-camera:#8A93A0; --storage-logs:#1F7A4D;
+  --type-3mf:#5B6470; --type-3mf-ink:#4B5360; --type-gcode-ink:#2F5D86;
+}
+/* As in Night: a thin neutral line under the printer's name, whatever the state. */
+html.ui-refresh[data-theme="light"] .prism-line,
+html.ui-refresh[data-theme="light"] .prism-line.err-line,
+html.ui-refresh[data-theme="light"] .prism-line.pause-line,
+html.ui-refresh[data-theme="light"] .prism-line.complete-line,
+html.ui-refresh[data-theme="light"] .prism-line.cancelled-line{height:1px; margin-top:-1px; background:var(--line); box-shadow:none;}
+html.ui-refresh[data-theme="light"] body.compact .cc-line{height:1px; margin-top:-1px; background:var(--line);}
+/* Flat progress in the state's colour; no halo on the badge. */
+html.ui-refresh[data-theme="light"] .prog-fill.cyan{background:var(--busy); box-shadow:none;}
+html.ui-refresh[data-theme="light"] .prog-fill.cyan::after{display:none;}
+html.ui-refresh[data-theme="light"] .prog-fill.green{background:var(--complete); box-shadow:none;}
+html.ui-refresh[data-theme="light"] .prog-fill.amber{box-shadow:none;}
+html.ui-refresh[data-theme="light"] .status-badge{background:color-mix(in srgb,var(--status-color) 10%,var(--panel)); border-color:color-mix(in srgb,var(--status-color) 35%,transparent); box-shadow:none;}
+/* The active filament slot: a neutral outline; the swatch keeps the filament's colour. */
+html.ui-refresh[data-theme="light"] .afc-lane-card.rf-lane.active{border-color:var(--lane-active) !important; box-shadow:none !important; background:color-mix(in srgb,var(--lane-active) 8%,var(--panel-2)) !important;}
+html.ui-refresh[data-theme="light"] body.compact .cc-tile.rf-chip.active{outline-color:var(--lane-active);}
+/* Navigation and filters: neutral icons, a slate fill for what is selected. */
+html.ui-refresh[data-theme="light"] .tb-icon{color:var(--tb-text-2);}
+html.ui-refresh[data-theme="light"] .tb-cell.is-active .tb-icon{color:var(--tb-active-text);}
+html.ui-refresh[data-theme="light"] .camtabs button.active{background:var(--tb-active-bg); border-color:color-mix(in srgb,var(--idle) 45%,transparent);}
+html.ui-refresh[data-theme="light"] .prog-pct.cyan{color:var(--ink); filter:none;}
+html.ui-refresh[data-theme="light"] .prog-pct.amber{color:var(--ink); filter:none;}
+html.ui-refresh[data-theme="light"] .stats-mini-fill{box-shadow:none !important;}
+/* A card's icon links take the text colour, not the browser's link blue. */
+html.ui-refresh[data-theme="light"] .pill-btn{color:var(--ink-dim);}
+/* A white card on a light grey page needs its edge. */
+html.ui-refresh[data-theme="light"] .pcard{border-color:var(--line); box-shadow:0 1px 2px rgba(15,18,24,0.05);}
+
+

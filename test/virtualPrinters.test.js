@@ -120,7 +120,7 @@ test("a hidden printer is never written twice", () => {
 test("POST /api/config appends the hidden printers to the saved list", () => {
   const at = serverSrc.indexOf('app.post("/api/config"');
   const save = serverSrc.slice(at, at + 3000);
-  assert.ok(save.includes(".then(saved => saved.concat(hiddenPrinters(saved)))"));
+  assert.ok(save.includes("printersOut = saved.concat(hiddenPrinters(saved));"));
 });
 
 test("the setting is stored only when on, and an older page that omits it keeps it", () => {

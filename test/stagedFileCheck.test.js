@@ -540,7 +540,8 @@ test("only an explicit loaded:true is the Loaded file's Print", async t => {
 test("the page marks only the card's Loaded-file Print as loaded; Reprint and the file list do not", () => {
   const app = fs.readFileSync(path.join(__dirname, "..", "public", "app.js"), "utf8");
   assert.match(app, /async function printQueuedFile\(printerId, filename, prefs, \{loaded=true\}=\{\}\)/);
-  assert.match(app, /postJSON\("\/api\/printfile",\{printer:printerId,filename,map:\{\},prefs,loaded\}\)/);
+  // map: the card's picker when the selected file is this Loaded file, else none (test/loadedFilePrintPicker.test.js).
+  assert.match(app, /postJSON\("\/api\/printfile",\{printer:printerId,filename,map,prefs,loaded\}\)/);
   assert.match(app, /openQuickPrintModal\(printerId,'queued',p\.filename,\{loaded:false\}\);\s+else printQueuedFile\(printerId,p\.filename,undefined,\{loaded:false\}\);/, "Reprint");
   assert.match(app, /postJSON\("\/api\/printfile",\{printer:PFILE_PRINTER,filename:PFILE_SELECTED,map:[^}]*\},prefs:PFILE_PREFS\}\)/, "the file list sends no loaded flag");
 });

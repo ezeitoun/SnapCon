@@ -133,6 +133,7 @@ const ops = {
   threemfRead: (p, opts) => require("../threemf").read(p, opts),
   threemfPlateThumbnail: (p, plate) => require("../threemf").plateThumbnail(p, plate),
   threemfPlateGcode: (p, plate) => require("../threemf").plateGcode(p, plate),
+  threemfPlateGcodeHead: (p, plate, opts) => require("../threemf").plateGcodeHead(p, plate, opts),
   // For tests of NetFs's timeout and breaker: blocks this worker like a hung
   // SMB call would.
   __sleep: ms => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); return true; },

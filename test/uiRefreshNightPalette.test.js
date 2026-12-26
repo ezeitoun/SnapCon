@@ -12,8 +12,8 @@
 //   #9BA3AE · errors and E-Stop as they were.
 // A thin neutral divider under the printer's name, no coloured glows, a
 // neutral outline for the active filament slot, neutral inactive navigation
-// icons, a slate fill for what is selected. Day and the classic
-// design are not touched.
+// icons, a slate fill for what is selected. The classic design is not
+// touched. (Day got its own palette on 2026-12-01.)
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
@@ -64,12 +64,13 @@ test("no lavender is left in the refresh", () => {
   assert.equal(p["--btn-p-glow"], "transparent", "and no coloured glow around a dialog's main action");
 });
 
-test("Night's new tokens are Night's alone: Day keeps its own idle and accent", () => {
+test("Night's own tokens are set for Night and not in the block every refresh theme falls back to", () => {
+  // Day has had its own since its palette of 2026-12-01 (test/uiRefreshDayPalette.test.js);
+  // the shared fallback block still has none, so neither theme leaks into the other.
   for (const k of ["--accent", "--st-idle", "--st-offline", "--lane-active"]) {
     assert.ok(k in own, k + " is set for Night");
     assert.ok(!(k in shared), k + " is not in the block every refresh theme falls back to");
   }
-  for (const r of rules) if (/data-theme="light"/.test(r.sel)) assert.doesNotMatch(r.body, /--st-(idle|offline)|--lane-active/, r.sel.slice(0, 60));
 });
 
 test("a printer's state has one colour wherever it is shown: cards in every view, list rows, the top bar's counts", () => {

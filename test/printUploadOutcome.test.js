@@ -81,6 +81,8 @@ function harness(t, { cfg = {} } = {}) {
     actorFromReq: () => ({ userId: "u1", userLabel: "Eran" }),
     whileUploading: fn => fn(), withStartSequence: async (p, fn) => fn(),
     printerHasAnyDefaultPref: () => true, wantsAnyPref: () => false,
+    // The start's log line names the printer's own defaults through this.
+    printOptionDefault: (p, k) => !!p[k],
     auditLog: { log: e => { h.audits.push(e); return 1; } }, library: { recordPrintStart: () => {} },
     requireRegular: (req, res, next) => next(), requireAuth: (req, res, next) => next(),
     app: { post: (r, ...fns) => { routes[r] = fns[fns.length - 1]; }, get: (r, ...fns) => { routes[r] = fns[fns.length - 1]; } },
@@ -578,3 +580,120 @@ test("A4: a source that cannot be checked again after the send fails closed: Unk
   assert.equal(h.staged(), undefined);
 });
 
+// ---- the toolhead choice sent with a print is recorded ----
+// A print used toolheads its owner had not expected, and nothing said which
+// choice SnapCon had sent: the log gave only how many colours were mapped and
+// the audit entry gave none (2026-12-06, a FlashForge Creator 5).
+
+test("the toolhead choice sent with a print is in the log and in the audit entry; no entry where none was made", async t => {
+  const h = harness(t);
+  const logs = [];
+  h.env.console.log = (...a) => logs.push(a.join(" "));
+  const go = async body => { const r = await h.call("/api/print", { body: { file: "Part.gcode", printer: 0, ...body } }); assert.ok(r.body.jobId, JSON.stringify(r.body)); h.jobId = r.body.jobId; await until(() => h.uploads.length > 0, "the upload"); await finish(h); h.uploads.length = 0; };
+
+  await go({ start: true, map: { 0: 2, 1: 0 } });
+  const started = h.audits.find(a => a.event === "print-started");
+  assert.equal(JSON.stringify(started.detail.toolheadMap), '{"0":2,"1":0}');
+  assert.ok(logs.some(l => /\[print\] U1 Navy: applyHeadMapping starting \(tools=2, map=\{"0":2,"1":0\}, prefs=/.test(l)), logs.join("\n"));
+
+  // Uploaded to print later: the choice kept with the file is recorded too.
+  h.audits.length = 0;
+  await go({ start: false, map: { 0: 1 } });
+  assert.equal(JSON.stringify(h.audits.find(a => a.event === "file-uploaded").detail.toolheadMap), '{"0":1}');
+
+  // No choice: the entry says nothing about toolheads rather than an empty one.
+  h.audits.length = 0;
+  await go({ start: true });
+  assert.equal("toolheadMap" in h.audits.find(a => a.event === "print-started").detail, false);
+});
+
+test("a print of a file already on the printer records the choice it used, the same way", () => {
+  const route = serverSrc.slice(serverSrc.indexOf("async function runPrintFileJob("), serverSrc.indexOf('app.post("/api/printfile", requireRegular'));
+  assert.match(route, /\[printfile\] \$\{p\.name\}: applyHeadMapping starting \(tools=\$\{tools\.length\}, map=\$\{JSON\.stringify\(map\)\}, prefs=/);
+  assert.match(route, /detail: \{ file: filename, \.\.\.\(tools\.length \? \{ toolheadMap: map \} : \{\}\), /);
+});
+
+// ---- a printer that would refuse the file as it is now ----
+// A FlashForge Creator 5 holding a cancelled job answers every upload "Printer
+// is busy" until its plate is cleared. Its connector says so (uploadBlocked),
+// and the send is refused before anything goes out, with what to do.
+
+test("a printer whose connector says it would refuse the file is not sent it: refused up front, with why", async t => {
+  const h = harness(t);
+  const asked = [];
+  h.env.getConnector().uploadBlocked = (p, st) => { asked.push(st.state); return st.state === "cancelled" ? p.name + " is holding a cancelled job. Clear its plate, then send again." : null; };
+  h.env.probeCached = async () => ({ online: true, state: "cancelled" });
+  for (const start of [true, false]) {
+    const r = await h.call("/api/print", { body: { file: "Part.gcode", printer: 0, start } });
+    assert.equal(r.code, 409, JSON.stringify(r.body));
+    assert.equal(r.body.code, "printer_holds_job");
+    assert.equal(r.body.error, "U1 Navy is holding a cancelled job. Clear its plate, then send again.");
+  }
+  assert.deepEqual(asked, ["cancelled", "cancelled"]);
+  assert.equal(h.uploads.length, 0, "nothing was sent");
+  assert.equal(h.env.JOBS.size, 0, "and no job was made");
+  assert.equal(h.staged(), undefined);
+
+  // Its plate cleared: the same send goes out.
+  h.env.probeCached = async () => ({ online: true, state: "standby" });
+  await h.send({ start: false });
+  h.uploads[0].lastByte(); h.uploads[0].answer();
+  await h.done();
+  assert.equal(h.uploads.length, 1);
+});
+
+test("a status that cannot be read is no reason to hold a file back: it is sent, and the printer answers for itself", async t => {
+  const h = harness(t);
+  h.env.getConnector().uploadBlocked = () => "never asked";
+  h.env.probeCached = async () => { throw new Error("no answer"); };
+  await h.send({ start: false });
+  h.uploads[0].lastByte(); h.uploads[0].answer();
+  await h.done();
+  assert.equal(h.uploads.length, 1);
+});
+
+// ---- "Clear the plate prompt when I start a print" ----
+// A Creator 5 holding a finished job, whose owner lets SnapCon answer its
+// prompt for a print: the print clears it and goes out; an Upload alone is
+// refused as for any printer that holds a job. The rule itself:
+// test/plateClearOnPrint.test.js.
+function holdingFinishedJob(t, printer = {}) {
+  const h = harness(t);
+  const seq = [];
+  h.seq = seq;
+  let state = "complete";
+  Object.assign(h.env.PRINTERS[0], printer);
+  const c = h.env.getConnector();
+  c.capabilities = { plateClearPrompt: true };
+  c.uploadBlocked = (p, st) => (st.state === "complete" ? p.name + " is holding a finished job." : null);
+  c.eject = async () => { seq.push("eject"); state = "standby"; };
+  const upload = c.uploadFile;
+  c.uploadFile = (...a) => { seq.push("upload"); return upload(...a); };
+  h.env.probeCached = async () => ({ online: true, state });
+  h.env.setTimeout = fn => { fn(); return 0; };
+  const at = serverSrc.indexOf("async function clearPlatePromptForPrint(");
+  vm.runInContext(serverSrc.slice(at, serverSrc.indexOf("\n}", at) + 2), h.env);
+  return h;
+}
+
+test("with the setting on, a print to a printer holding a finished job clears it first, then sends and starts", async t => {
+  const h = holdingFinishedJob(t, { clearPlateOnPrint: true });
+  await h.send({ start: true });
+  h.uploads[0].lastByte(); h.uploads[0].answer();
+  await h.done();
+  assert.deepEqual(h.seq, ["eject", "upload"], "the prompt is answered before anything is sent");
+  assert.deepEqual(h.started, ["Part.gcode"]);
+  assert.ok(h.audits.some(a => a.event === "plate-prompt-cleared" && a.detail.file === "Part.gcode"));
+});
+
+test("an Upload alone never clears it, and without the setting neither does a print: refused, nothing sent", async t => {
+  const upload = holdingFinishedJob(t, { clearPlateOnPrint: true });
+  const r1 = await upload.call("/api/print", { body: { file: "Part.gcode", printer: 0, start: false } });
+  assert.deepEqual([r1.code, r1.body.code], [409, "printer_holds_job"]);
+  assert.deepEqual(upload.seq, []);
+  const off = holdingFinishedJob(t);
+  const r2 = await off.call("/api/print", { body: { file: "Part.gcode", printer: 0, start: true } });
+  assert.deepEqual([r2.code, r2.body.code, r2.body.error], [409, "printer_holds_job", "U1 Navy is holding a finished job."]);
+  assert.deepEqual(off.seq, []);
+  assert.equal(off.env.JOBS.size, 0);
+});

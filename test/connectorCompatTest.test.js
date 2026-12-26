@@ -33,6 +33,13 @@ test("redactObject: masks keys matching pass/token/secret/key, case-insensitive"
   assert.equal(out.note, "fine");
 });
 
+test("redactObject: a printer's serial and access code are masked too, since FlashForge and Bambu sign in with them", () => {
+  // The wizard prints this object and saves it in its report. These are the
+  // field names SnapCon's own printer settings use.
+  const out = redactObject({ name: "C5", url: "http://x", connector: "flashforge-creator5", serial: "SNTEST0001", verificationCode: "testcode", accessCode: "12345678", filamentMode: "cfs", transport: "native" });
+  assert.deepEqual(out, { name: "C5", url: "http://x", connector: "flashforge-creator5", serial: "[redacted]", verificationCode: "[redacted]", accessCode: "[redacted]", filamentMode: "cfs", transport: "native" });
+});
+
 test("redactObject: non-object input passes through unchanged", () => {
   assert.equal(redactObject(null), null);
   assert.equal(redactObject("x"), "x");

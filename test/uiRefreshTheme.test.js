@@ -65,7 +65,6 @@ function page({ refresh, theme, stored = {} }) {
   const grab = (from, to) => { const a = appSrc.indexOf(from); const b = appSrc.indexOf(to, a); assert.ok(a >= 0 && b > a, from); return appSrc.slice(a, b); };
   vm.runInContext([
     grab("function uiRefresh(){", "\n", 0).split("\n")[0],
-    grab("function applyUiRefresh(on){", "\nfunction syncUiRefreshSwitch"),
     grab("function syncThemeButton(){", "// UI-REFRESH: two themes"),
     grab("const THEME_CYCLE=", "// A signed-in user's saved theme"),
     grab("function applyAccountTheme(user){", "\n}\n") + "\n}",
@@ -98,30 +97,20 @@ test("refresh button: names the current and next theme, no aria-pressed, a sun o
   }
 });
 
-test("classic button: exactly today's toggle, and the usual glyph after the refresh's was shown", () => {
-  const p = page({ refresh: true, theme: "dark" });
-  p.run("syncThemeButton()");
-  assert.equal(p.els.themeBtn.use.a.href, "#tb-moon");
-  // Switch the refresh off: the theme stays, the classic button returns.
-  p.run("applyUiRefresh(false)");
-  assert.equal(p.htmlAttrs["data-theme"], "dark");
-  assert.equal(p.els.themeBtn.use.a.href, "#tb-theme");
-  assert.equal(p.els.themeBtn.a["aria-pressed"], "false");
-  assert.equal(p.els.themeBtn.a["aria-label"], en.global.topbar.theme_alt_light);
-  assert.equal(p.els.themeBtn.title, en.global.topbar.theme_title_to_light);
+// The design is always on since 2026.12.0, so the page never runs the classic
+// button's branch; it is still in the code until the classic rules are
+// removed, and still behaves as it did.
+test("the classic button's branch, while it is still in the code: a pressed toggle with the old glyph", () => {
+  const dark = page({ refresh: false, theme: "dark" });
+  dark.run("syncThemeButton()");
+  assert.equal(dark.els.themeBtn.use.a.href, "#tb-theme");
+  assert.equal(dark.els.themeBtn.a["aria-pressed"], "false");
+  assert.equal(dark.els.themeBtn.a["aria-label"], en.global.topbar.theme_alt_light);
+  assert.equal(dark.els.themeBtn.title, en.global.topbar.theme_title_to_light);
   const light = page({ refresh: false, theme: "light" });
   light.run("syncThemeButton()");
   assert.equal(light.els.themeBtn.a["aria-pressed"], "true");
   assert.equal(light.els.themeBtn.title, en.global.topbar.theme_title_to_dark);
-});
-
-test("switching the design on or off never changes the theme, or what is saved", () => {
-  for (const theme of ["light", "dark"]) {
-    const p = page({ refresh: false, theme, stored: { "snapcon-theme": theme, "snapcon-ui": "classic" } });
-    p.run("applyUiRefresh(true)"); assert.equal(p.htmlAttrs["data-theme"], theme);
-    p.run("applyUiRefresh(false)"); assert.equal(p.htmlAttrs["data-theme"], theme);
-    assert.equal(p.store["snapcon-theme"], theme);
-  }
 });
 
 test("an account's theme is Day or Night; any other saved value is ignored, as an unknown one always was", () => {

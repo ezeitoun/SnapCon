@@ -445,3 +445,37 @@ test("Bambu with replacing off: an unclear SIZE answer refuses the send; replaci
   });
   assert.equal(asked, 0, "replacing on (the default): the printer is not asked, Bambu uploads as before");
 });
+
+// ---- Bambu: a file refused for want of somewhere to keep it ----
+// Seen on a P3C on 2026-12-10: with no USB drive in it the printer answered
+// every upload "553 Could not create file", and took the same file once a
+// drive was in. The card showed the printer's answer alone, which tells an
+// operator nothing about what to do.
+const bothWays = srv => bambu._internal.setFtpTransportFactory({
+  control: () => tls.connect({ host: "127.0.0.1", port: srv.server.address().port, rejectUnauthorized: false }),
+  data: (cfg, port, session) => tls.connect({ host: "127.0.0.1", port, rejectUnauthorized: false, session }),
+});
+test("Bambu: an upload refused with 553 says what to check, keeps the printer's own answer, and stores nothing", async t => {
+  const { f } = localFile(t, "plate.3mf");
+  await withFtp({ files: {}, refuseStor: "553 Could not create file." }, async srv => {
+    bothWays(srv);
+    let err = null;
+    try { await bambu.uploadFile(BP, f, "plate.3mf", { timeouts: { confirmMs: 5000 } }); } catch (e) { err = e; }
+    assert.ok(err, "the upload fails");
+    assert.match(err.message, /^The printer refused the upload \(553 Could not create file\.\)/, "the printer's own answer first");
+    assert.match(err.message, /USB drive/, "then what to check");
+    assert.deepEqual([err.code, err.reply, err.started], ["ESTOR", 553, false], "still the same kind of failure for the server");
+    assert.equal(Object.keys(srv.state.stored).length, 0);
+    assert.equal(srv.state.commands.some(c => /^DELE/.test(c)), false, "nothing is deleted for a file that never started");
+  });
+});
+test("Bambu: any other refusal is passed on as the printer gave it, with no guess added", async t => {
+  const { f } = localFile(t, "plate.3mf");
+  await withFtp({ files: {}, refuseStor: true }, async srv => {
+    bothWays(srv);
+    await assert.rejects(bambu.uploadFile(BP, f, "plate.3mf", { timeouts: { confirmMs: 5000 } }), e => {
+      assert.equal(e.message, "The printer refused the upload (550 Permission denied)");
+      return true;
+    });
+  });
+});

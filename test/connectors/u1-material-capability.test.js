@@ -8,7 +8,7 @@
 // a picker on no printer at all.
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const REGISTRY = require("../../connectors");
+const { CONNECTOR_TYPES, getConnector } = require("../../connectors");
 
 const u1 = require("../../connectors/snapmaker-u1-klipper");
 const u1ws = require("../../connectors/snapmaker-u1-klipper-ws");
@@ -24,22 +24,26 @@ test("the WS connector re-exports the material table and lookup, not just the ca
   assert.equal(u1ws.findFilamentMaterial, u1.findFilamentMaterial);
 });
 
-test("no other connector claims setMaterial", () => {
-  // U1-only for now, by explicit decision — a connector that starts
-  // supporting materials must add the table and the write, not just the flag.
-  for (const [type, mod] of Object.entries(REGISTRY.REGISTRY || {})) {
-    if (type.startsWith("snapmaker-u1")) continue;
-    const caps = (mod && mod.capabilities) || {};
-    assert.notEqual(caps.setMaterial, true, `${type} must not declare setMaterial`);
-  }
+test("only the connectors whose printers have such a command claim setMaterial", () => {
+  // A connector that starts supporting materials must add the table and the
+  // write, not just the flag, and is then named here. The U1 (and the Virtual
+  // U1, which is one) since the start; the FlashForge Creator 5 since its
+  // command was tried on a real machine (2026-12-06).
+  const declaring = CONNECTOR_TYPES.filter(type => (getConnector(type).capabilities || {}).setMaterial === true);
+  assert.deepEqual(declaring.sort(), ["flashforge-creator5", "snapmaker-u1-klipper-ws", "virtual-u1"]);
 });
 
 test("every connector declaring setMaterial actually ships a material table and lookup", () => {
-  for (const [type, mod] of Object.entries(REGISTRY.REGISTRY || {})) {
+  let checked = 0;
+  for (const type of CONNECTOR_TYPES) {
+    const mod = getConnector(type);
     if (!mod || mod.capabilities?.setMaterial !== true) continue;
+    checked++;
     assert.ok(Array.isArray(mod.filamentMaterials) && mod.filamentMaterials.length,
       `${type} declares setMaterial but ships no filamentMaterials`);
     assert.equal(typeof mod.findFilamentMaterial, "function",
       `${type} declares setMaterial but has no findFilamentMaterial guard`);
+    assert.equal(typeof mod.setFilamentColor, "function", `${type} declares setMaterial but cannot write`);
   }
+  assert.ok(checked >= 2, "the loop looked at real connectors");
 });

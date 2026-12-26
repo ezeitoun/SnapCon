@@ -47,10 +47,14 @@ test("it accepts the two file types the printer can start", () => {
   }
 });
 
-test("print options SnapCon has not verified on hardware stay off", () => {
-  for (const k of ["autoLevel", "flowCalibration", "timelapse"]) {
-    assert.equal(bambu.capabilities[k], false, k + " has not been verified on a Bambu printer");
-  }
+test("the three print options are offered, as for a U1, and bed levelling stays on unless it is switched off", () => {
+  // They were hidden until 2026-12-10: every start carried bed levelling on,
+  // flow calibration off and time-lapse off. They are now the operator's to
+  // choose (owner: "need to have it configurable like we do for u1"). A printer
+  // with nothing saved keeps what every start did: bed levelling on.
+  for (const k of ["autoLevel", "flowCalibration", "timelapse"]) assert.equal(bambu.capabilities[k], true, k);
+  assert.deepEqual(bambu.printOptionDefaults, { autoLevel: true });
+  assert.equal("flowCalibrationPerExtruder" in bambu.capabilities, false, "which toolheads to calibrate is a U1 choice; Bambu's command has none");
 });
 
 test("it declares that it has no use for a Moonraker API token", () => {

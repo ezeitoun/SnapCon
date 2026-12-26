@@ -35,6 +35,13 @@
     { key: "flashforge-ad5x", brand: "FlashForge", label: "Flashforge AD5X", re: /\bad5x\b/ },
     { key: "flashforge-5m-pro", brand: "FlashForge", label: "Flashforge Adventurer 5M Pro", re: /\b(?:adventurer\s*5m|ad5m)\s*pro\b/ },
     { key: "flashforge-5m", brand: "FlashForge", label: "Flashforge Adventurer 5M", re: /\b(?:adventurer\s*5m|ad5m)\b(?!\s*pro)/ },
+    // From three real files in a "Creator 5" folder (OrcaSlicer and Flash
+    // Studio): printer_model "Flashforge Creator 5", settings "Flashforge
+    // Creator 5 0.4 nozzle". The printer itself reports its model as "Creator
+    // 5". Their compatible-printers lists also name a "Creator 5 Pro", of
+    // which no file and no printer has been seen, so it is kept out of this
+    // pattern and has no entry: a Pro file resolves to the brand alone.
+    { key: "flashforge-creator5", brand: "FlashForge", label: "Flashforge Creator 5", re: /\bcreator\s*5\b(?!\s*pro)/ },
     { key: "creality-ender3-v3-plus", brand: "Creality", label: "Creality Ender-3 V3 Plus", re: /\bender-?3\s*v3\s*plus\b/ },
     // Seen in a real library: printer_model "Creality Ender-3 V3 KE",
     // settings "PixelPrints - V3 KE (0.4)".
@@ -46,11 +53,15 @@
     // "Creality@K1" is an OrcaSlicer vendor@model system-preset id.
     { key: "creality-k1", brand: "Creality", label: "Creality K1", re: /\bk1\b(?!\s*(?:c|max|se)\b)/ },
     { key: "bambu-p2s", brand: "Bambu Lab", label: "Bambu Lab P2S", re: /\bp2s\b/ },
+    // From a real P3C project (Bambu Studio 02.09.02.65): printer_model "Bambu
+    // Lab P3C", printer_settings_id "Bambu Lab P3C 0.4 nozzle". The printer
+    // reports its own model with the same words.
+    { key: "bambu-p3c", brand: "Bambu Lab", label: "Bambu Lab P3C", re: /\bp3c\b/ },
   ];
 
   // Bambu's internal printer_model_id codes — only those seen on real files.
-  const BAMBU_MODEL_CODES = { "Bambu Lab P2S": "N7" };
-  const BAMBU_CODE_FAMILY = { N7: "bambu-p2s" };
+  const BAMBU_MODEL_CODES = { "Bambu Lab P2S": "N7", "Bambu Lab P3C": "N11" };
+  const BAMBU_CODE_FAMILY = { N7: "bambu-p2s", N11: "bambu-p3c" };
 
   // printer_model values that name an interface or a user's own profile, not
   // a machine. They are no evidence of which printer a file was made for.

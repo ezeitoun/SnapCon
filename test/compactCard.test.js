@@ -69,7 +69,7 @@ const pillLabels = html => [...withoutMenu(html).matchAll(/class="btn-chip cc-pi
 test("printing: file name, time left and percentage, bar, one quiet line, Pause and Plate", () => {
   const html = compact(PRINTERS.printing);
   assert.match(html, /<div class="cc-file" title="Gear box v3\.gcode">Gear box v3\.gcode<\/div>/);
-  assert.match(html, /<span class="cc-big" data-live="remaining">17h 27m<\/span>/, "fmtRemaining(52920, 0.457), the full card's Remaining");
+  assert.match(html, /<span class="cc-big" data-live="remaining">17h 27m<\/span>/, "52920 s elapsed at 45.7 %, the full card's Remaining");
   assert.match(html, /<span class="cc-big cc-pct" data-live="pct">45\.7%<\/span>/);
   assert.match(html, /<div class="prog-track cc-track"><div class="prog-fill cyan" data-live="bar" style="width:45\.7%;/);
   // Two parts; CSS puts the " · " between the ones that show.
@@ -288,7 +288,7 @@ test("view-only: every action is disabled with a title, on the card and in the m
 
 test("E-Stop on a printer that can't do one: disabled in the menu, with the reason", () => {
   const html = menuOf(compact({ ...PRINTERS.printing, capabilities: { ...caps, estop: false } }));
-  assert.match(html, /disabled data-estop="7" title="printer\.action_estop_unsupported_title"/);
+  assert.match(html, /disabled data-estop="7" title="printer\.action_estop_unavailable_title"/);
 });
 
 test("the ··· button: a labelled menu button tied to its menu", () => {

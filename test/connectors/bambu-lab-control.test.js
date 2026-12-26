@@ -225,6 +225,131 @@ test("the mapping chosen in the Send dialog is what the start command carries", 
   assert.equal(start.subtask_name, "ams");
 });
 
+// ---- a printer that swaps nozzles: the lane for each filament ----
+// Settled on the owner's P3C on 2026-12-13 with two starts that were stopped
+// while the printer prepared. Given two
+// different orders, one as pairs of unit and slot (ams_mapping2) and one as
+// plain numbers (ams_mapping), the printer reported the order given as pairs:
+// that is what it reads. Its unit is the one it reports in ams.ams (33).
+const { p3cPrintingLane3 } = require("../fixtures/bambu-p3c-report");
+
+test("the lane chosen for each filament is sent as a pair of the printer's unit and the lane", async (t) => {
+  const { broker, p } = await withPrinter(t, { report: p3cPrintingLane3() });
+  // The second of the two test starts: lanes 3, 1, 6, 2, 5, 7, 4 for the file's seven filaments.
+  await bambu.applyHeadMapping(p, [0, 1, 2, 3, 4, 5, 6], { 0: 2, 1: 0, 2: 5, 3: 1, 4: 4, 5: 6, 6: 3 }, {});
+  await bambu.startPrintFile(p, "cow.gcode.3mf");
+  const start = printCommands(broker).find(c => c.command === "project_file");
+  assert.deepEqual(start.ams_mapping2, [2, 0, 5, 1, 4, 6, 3].map(slot_id => ({ ams_id: 33, slot_id })));
+  // The plain list goes beside it, as it did in the starts the printer accepted.
+  assert.deepEqual(start.ams_mapping, [2, 0, 5, 1, 4, 6, 3]);
+  assert.equal(start.use_ams, true);
+  assert.equal(start.url, "ftp:///cow.gcode.3mf");
+});
+
+test("a filament of the file that this plate does not use gets the pair that means none", async (t) => {
+  // A printer reports an unused filament as 65535 in its own mapping, which is
+  // the pair 255, 255. Seen on the owner's P3C on 2026-12-13: a plate that uses
+  // seven of a file's eight filaments, sent from SnapCon, came back as
+  // [8448, 8450, 8453, 8449, 8452, 8454, 65535, 8451].
+  const { broker, p } = await withPrinter(t, { report: p3cPrintingLane3() });
+  await bambu.applyHeadMapping(p, [0, 2], { 0: 6, 2: 1 }, {});
+  await bambu.startPrintFile(p, "two.gcode.3mf");
+  const start = printCommands(broker).find(c => c.command === "project_file");
+  assert.deepEqual(start.ams_mapping2, [{ ams_id: 33, slot_id: 6 }, { ams_id: 255, slot_id: 255 }, { ams_id: 33, slot_id: 1 }]);
+  assert.deepEqual(start.ams_mapping, [6, -1, 1]);
+});
+
+test("a lane the printer does not have is refused, and nothing is kept", async (t) => {
+  const { p } = await withPrinter(t, { report: p3cPrintingLane3() });
+  await assert.rejects(() => bambu.applyHeadMapping(p, [0], { 0: 7 }, {}), /There is no tray 8/);
+  await assert.rejects(() => bambu.startPrintFile(p, "cow.gcode.3mf"), /AMS|tray/i);
+});
+
+test("a printer with an AMS is sent what it always was: the plain list and no pairs", async (t) => {
+  const { broker, p } = await withPrinter(t);
+  await bambu.applyHeadMapping(p, [0, 1], { 0: 3, 1: 2 }, {});
+  await bambu.startPrintFile(p, "ams.3mf");
+  const start = printCommands(broker).find(c => c.command === "project_file");
+  assert.deepEqual(start.ams_mapping, [3, 2]);
+  assert.equal("ams_mapping2" in start, false);
+});
+
+// ---- print options ----
+// project_file carries bed levelling, flow calibration and time-lapse as
+// switches. Each is: what was chosen for this print, else what is saved for the
+// printer, else what every start carried before they were choices (bed
+// levelling on, the other two off). Vibration calibration and first-layer
+// inspection are not offered and stay as they were.
+const startOf = async (t, printer, prefs) => {
+  const { broker, p } = await withPrinter(t);
+  Object.assign(p, printer);
+  await bambu.applyHeadMapping(p, [0], { 0: 0 }, prefs);
+  await bambu.startPrintFile(p, "ams.3mf");
+  const s = printCommands(broker).find(c => c.command === "project_file");
+  return [s.bed_leveling, s.flow_cali, s.timelapse, s.vibration_cali, s.layer_inspect];
+};
+
+test("with nothing chosen and nothing saved, a start carries what it always did", async (t) => {
+  assert.deepEqual(await startOf(t, {}, undefined), [true, false, false, true, false]);
+  assert.deepEqual(await startOf(t, {}, {}), [true, false, false, true, false]);
+});
+
+test("what is saved for the printer is what a start carries", async (t) => {
+  assert.deepEqual(await startOf(t, { autoLevel: false }, undefined), [false, false, false, true, false], "bed levelling switched off for this printer");
+  assert.deepEqual(await startOf(t, { autoLevel: true, flowCalibrate: true, timelapse: true }, {}), [true, true, true, true, false]);
+  assert.deepEqual(await startOf(t, { flowCalibrate: true }, undefined), [true, true, false, true, false], "bed levelling stays on where nothing says otherwise");
+});
+
+test("what is chosen for one print wins over what is saved for the printer", async (t) => {
+  assert.deepEqual(await startOf(t, { autoLevel: true, flowCalibrate: true, timelapse: true }, { autoLevel: false, flowCalibrate: false, timelapse: false }), [false, false, false, true, false]);
+  assert.deepEqual(await startOf(t, { autoLevel: false }, { autoLevel: true, flowCalibrate: true, timelapse: true }), [true, true, true, true, false]);
+  // An option the choice does not mention falls back to the printer's.
+  assert.deepEqual(await startOf(t, { timelapse: true }, { flowCalibrate: true }), [true, true, true, true, false]);
+});
+
+test("the choices belong to the print they were made for: the next start does not inherit them", async (t) => {
+  const { broker, p } = await withPrinter(t);
+  await bambu.applyHeadMapping(p, [0], { 0: 0 }, { autoLevel: false, timelapse: true });
+  await bambu.startPrintFile(p, "ams.3mf");
+  await bambu.applyHeadMapping(p, [0], { 0: 0 }, undefined);
+  await bambu.startPrintFile(p, "ams.3mf");
+  const starts = printCommands(broker).filter(c => c.command === "project_file").map(s => [s.bed_leveling, s.timelapse]);
+  assert.deepEqual(starts, [[false, true], [true, false]]);
+});
+
+test("print options are not a tray choice: with options and no filament chosen, a project is still refused", async (t) => {
+  // The server now passes the options of every start, also one with no
+  // filament chosen. That must not count as a choice of trays: the start is
+  // refused as before, and nothing is kept that a later start could use.
+  const { broker, p } = await withPrinter(t);
+  await bambu.applyHeadMapping(p, [], {}, { autoLevel: true, flowCalibrate: true });
+  await assert.rejects(() => bambu.startPrintFile(p, "ams.3mf"), /AMS|tray/i);
+  await bambu.applyHeadMapping(p, [], undefined, undefined);
+  await assert.rejects(() => bambu.startPrintFile(p, "ams.3mf"), /AMS|tray/i);
+  assert.equal(printCommands(broker).filter(c => c.command === "project_file").length, 0);
+});
+
+test("print options with no filament chosen leave an earlier tray choice as it was", async (t) => {
+  const { broker, p } = await withPrinter(t);
+  await bambu.applyHeadMapping(p, [0, 1], { 0: 3, 1: 2 }, { timelapse: true });
+  await bambu.applyHeadMapping(p, [], {}, { autoLevel: false });
+  await bambu.startPrintFile(p, "ams.3mf");
+  const s = printCommands(broker).find(c => c.command === "project_file");
+  assert.deepEqual([s.ams_mapping, s.timelapse, s.bed_leveling], [[3, 2], true, true]);
+});
+
+test("a plain .gcode takes none of the options: its command is the file name alone, as before", async (t) => {
+  const { broker, p } = await withPrinter(t);
+  Object.assign(p, { flowCalibrate: true, timelapse: true });
+  await bambu.applyHeadMapping(p, [], {}, { autoLevel: true, flowCalibrate: true, timelapse: true });
+  await bambu.startPrintFile(p, "benchy.gcode");
+  const starts = printCommands(broker).filter(c => /_file$/.test(c.command));
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].command, "gcode_file");
+  assert.equal(starts[0].param, "benchy.gcode");
+  for (const k of ["bed_leveling", "flow_cali", "timelapse", "ams_mapping"]) assert.equal(k in starts[0], false, k);
+});
+
 // ---- plain gcode ----
 // A sliced .3mf is started with project_file and carries its AMS mapping. A
 // plain .gcode is started with gcode_file, which takes the file name and

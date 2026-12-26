@@ -276,7 +276,10 @@ test("every path that switches into List View goes through applyViewMode()", () 
   const choose = appSrc.match(/function chooseView\(mode\)\{[\s\S]*?\n\}/)[0];
   assert.match(choose, /VIEW_MODE=mode;\s*\n\s*applyViewMode\(\);/);
   // Settings > View's default-view control, and the initial page-load path.
-  assert.match(appSrc, /VIEW_MODE=\(\$\("setDefaultView"\)\.value==="printfarm"\)\?"regular":\$\("setDefaultView"\)\.value; applyViewMode\(\);/);
+  // The view comes from launchViewFor() since 2026-11-30 (a phone may open
+  // with its own view); it is still applied through applyViewMode().
+  assert.match(appSrc, /VIEW_MODE=\(launch==="printfarm"\)\?"regular":launch; applyViewMode\(\);/);
+  assert.equal((appSrc.match(/launchViewFor\(/g) || []).length, 2, "defined once, used once: at start-up");
   // No assignment of the literal 'list' anywhere — it only ever arrives via
   // chooseView()/the default-view control, both of which apply the mode.
   assert.equal(/VIEW_MODE\s*=\s*['"]list['"]/.test(appSrc), false);

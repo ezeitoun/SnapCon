@@ -1,9 +1,13 @@
-// test/uiRefreshSwitch.test.js — the design refresh preview's switch
-// (docs/ui-refresh-changes.md). With the preview off nothing may change, so
-// the switch has to be right before anything is built on it: the first-paint
-// script sets html.ui-refresh before any stylesheet loads (no flash), the
-// Settings switch applies at once and is kept in this browser, ?ui= overrides
-// one page load, and every rule in refresh.css is scoped to the class.
+// test/uiRefreshSwitch.test.js — the design is always on (2026.12.0).
+//
+// What began as the "design refresh" preview, switched on per browser in
+// Settings > View, is SnapCon's regular design since 2026.12.0 (owner,
+// 2026-12-01: "disable the preview option, make new day and night as the
+// regular day and night"). <html> carries the class ui-refresh in the page
+// itself, no setting, stored value or address parameter switches it off, and
+// every rule in refresh.css is still scoped to the class. The first-paint
+// script decides only the theme, as it always did.
+// (The file keeps its name; it used to test the switch.)
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
@@ -23,110 +27,47 @@ const headScript = (() => {
 })();
 
 function firstPaint({ stored = {}, search = "", storageThrows = false, prefersLight = false } = {}) {
-  const classes = new Set(), attrs = {};
+  const classes = new Set(["ui-refresh"]), attrs = {};   // the class is in the page's own markup
   const sandbox = {
     URLSearchParams,
     location: { search },
     localStorage: { getItem: k => { if (storageThrows) throw new Error("blocked"); return k in stored ? stored[k] : null; } },
     window: { matchMedia: () => ({ matches: prefersLight }) },
-    document: { documentElement: { setAttribute: (k, v) => { attrs[k] = v; }, classList: { add: c => classes.add(c) } } },
+    document: { documentElement: { setAttribute: (k, v) => { attrs[k] = v; }, classList: { add: c => classes.add(c), remove: c => classes.delete(c), toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)) } } },
   };
   vm.runInNewContext(headScript.src, sandbox);
-  return { refresh: classes.has("ui-refresh"), theme: attrs["data-theme"] };
+  return { design: classes.has("ui-refresh"), theme: attrs["data-theme"] };
 }
 
-test("the class is set by the first-paint script, before any stylesheet loads", () => {
-  const firstLink = html.indexOf('<link rel="stylesheet"');
-  assert.ok(headScript.at < firstLink, "the script runs before style.css and refresh.css");
+test("the page itself carries the design's class, and the stylesheets load in the order the design needs", () => {
+  assert.match(html, /<html lang="en" class="ui-refresh" data-theme="dark">/);
   assert.ok(html.indexOf('href="/style.css"') < html.indexOf('href="/refresh.css"'), "refresh.css loads after style.css");
+  assert.ok(headScript.at < html.indexOf('<link rel="stylesheet"'), "the theme is decided before any stylesheet loads");
 });
 
-test("off unless this browser chose it; ?ui= overrides one page load", () => {
-  assert.equal(firstPaint().refresh, false, "nothing stored: classic");
-  assert.equal(firstPaint({ stored: { "snapcon-ui": "classic" } }).refresh, false);
-  assert.equal(firstPaint({ stored: { "snapcon-ui": "refresh" } }).refresh, true);
-  assert.equal(firstPaint({ stored: { "snapcon-ui": "refresh" }, search: "?ui=classic" }).refresh, false);
-  assert.equal(firstPaint({ stored: { "snapcon-ui": "classic" }, search: "?ui=refresh" }).refresh, true);
-  assert.equal(firstPaint({ search: "?cards=v2&ui=refresh" }).refresh, true);
-  assert.equal(firstPaint({ stored: { "snapcon-ui": "refresh" }, search: "?ui=shiny" }).refresh, true, "an unknown ?ui= is ignored");
-  assert.equal(firstPaint({ stored: { "snapcon-ui": "yes" } }).refresh, false, "an unknown stored value is classic");
+test("nothing switches the design off: not a stored choice, not the address, not blocked storage", () => {
+  assert.equal(firstPaint().design, true);
+  assert.equal(firstPaint({ stored: { "snapcon-ui": "classic" } }).design, true, "a browser that had chosen classic");
+  assert.equal(firstPaint({ search: "?ui=classic" }).design, true);
+  assert.equal(firstPaint({ storageThrows: true }).design, true);
+  assert.doesNotMatch(html + appSrc, /snapcon-ui"|[?&]ui=|setUiRefresh|uiRefreshCard|applyUiRefresh|syncUiRefreshSwitch/);
+  // The code's one question about the design reads the class, which is always there.
+  assert.match(appSrc, /^function uiRefresh\(\)\{ return document\.documentElement\.classList\.contains\("ui-refresh"\); \}$/m);
 });
 
-test("the theme is decided exactly as before, whatever the preview", () => {
-  for (const ui of [undefined, "refresh", "classic"]) {
-    const stored = ui ? { "snapcon-ui": ui } : {};
-    assert.equal(firstPaint({ stored: { ...stored, "snapcon-theme": "light" } }).theme, "light");
-    assert.equal(firstPaint({ stored: { ...stored, "snapcon-theme": "dark" } }).theme, "dark");
-    assert.equal(firstPaint({ stored, prefersLight: true }).theme, "light");
-    assert.equal(firstPaint({ stored }).theme, "dark");
-  }
-  // Blocked storage: classic, and the theme still follows the OS.
-  assert.deepEqual(firstPaint({ storageThrows: true, prefersLight: true }), { refresh: false, theme: "light" });
-  assert.deepEqual(firstPaint({ storageThrows: true, search: "?ui=refresh" }), { refresh: true, theme: "dark" });
+test("the theme is decided as it always was: this browser's choice, else the system's", () => {
+  assert.equal(firstPaint({ stored: { "snapcon-theme": "light" } }).theme, "light");
+  assert.equal(firstPaint({ stored: { "snapcon-theme": "dark" } }).theme, "dark");
+  assert.equal(firstPaint({ prefersLight: true }).theme, "light");
+  assert.equal(firstPaint().theme, "dark");
+  assert.equal(firstPaint({ stored: { "snapcon-theme": "awareness" }, prefersLight: true }).theme, "light", "an unknown stored theme follows the system");
+  assert.deepEqual(firstPaint({ storageThrows: true, prefersLight: true }), { design: true, theme: "light" });
 });
 
-function app({ initial = false, storageThrows = false } = {}) {
-  const classes = new Set(initial ? ["ui-refresh"] : []);
-  const store = {};
-  const sandbox = {
-    FLEET: [{ id: "p_1" }], renders: 0,
-    document: { documentElement: { classList: { contains: c => classes.has(c), toggle: (c, on) => { if (on) classes.add(c); else classes.delete(c); } },
-      getAttribute: () => "dark", setAttribute() {} } },
-    localStorage: { setItem: (k, v) => { if (storageThrows) throw new Error("blocked"); store[k] = v; }, getItem: k => { if (storageThrows) throw new Error("blocked"); return k in store ? store[k] : null; } },
-    shownTheme: v => v,
-    $: () => null,
-  };
-  sandbox.renderFleet = () => { sandbox.renders++; };
-  vm.createContext(sandbox);
-  const at = appSrc.indexOf("function uiRefresh(){");
-  const end = appSrc.indexOf("function syncUiRefreshSwitch(){", at);
-  vm.runInContext(appSrc.slice(at, appSrc.indexOf("\n", end)), sandbox);
-  return { sandbox, classes, store, run: src => vm.runInContext(src, sandbox) };
-}
-
-test("the switch applies at once, is kept in this browser, and rebuilds the cards only on a change", () => {
-  const a = app();
-  assert.equal(a.run("uiRefresh()"), false);
-  a.run("applyUiRefresh(true)");
-  assert.equal(a.classes.has("ui-refresh"), true);
-  assert.equal(a.store["snapcon-ui"], "refresh");
-  assert.equal(a.sandbox.renders, 1);
-  a.run("applyUiRefresh(true)");
-  assert.equal(a.sandbox.renders, 1, "no rebuild when nothing changed");
-  a.run("applyUiRefresh(false)");
-  assert.deepEqual([a.classes.has("ui-refresh"), a.store["snapcon-ui"], a.sandbox.renders], [false, "classic", 2]);
-});
-
-test("a page opened with ?ui= is not saved until the switch itself is flipped", () => {
-  // The override set the class at first paint; nothing was written.
-  const a = app({ initial: true });
-  assert.equal(a.run("uiRefresh()"), true);
-  assert.equal(a.store["snapcon-ui"], undefined);
-  a.run("applyUiRefresh(false)");
-  assert.equal(a.store["snapcon-ui"], "classic");
-});
-
-test("blocked storage still switches this page", () => {
-  const a = app({ storageThrows: true });
-  a.run("applyUiRefresh(true)");
-  assert.equal(a.classes.has("ui-refresh"), true);
-});
-
-test("the switch is a real labelled switch, outside the View tab's Save row, in both languages", () => {
-  assert.match(html, /<label class="switch-row" for="setUiRefresh"><input type="checkbox" role="switch" id="setUiRefresh" class="switch-input">/);
-  // Its own card in the View tab, before the tab's other settings.
-  const tab = html.indexOf('id="tab-prefs"');
-  assert.ok(tab > 0 && html.indexOf('id="uiRefreshCard"', tab) > tab && html.indexOf('id="uiRefreshCard"', tab) < html.indexOf('id="setUserLocale"', tab));
-  // Never read or written by the Save path.
-  const save = appSrc.slice(appSrc.indexOf("async function saveConfig("), appSrc.indexOf("\n}\n", appSrc.indexOf("async function saveConfig(")));
-  assert.doesNotMatch(save, /setUiRefresh|snapcon-ui/);
-  for (const l of ["en", "es"]) {
-    const v = JSON.parse(fs.readFileSync(path.join(ROOT, "locales-default", l + ".json"), "utf8")).settings.view;
-    assert.ok(v.ui_refresh_label && v.ui_refresh_desc, l);
-  }
-  const en = JSON.parse(fs.readFileSync(path.join(ROOT, "locales-default", "en.json"), "utf8")).settings.view;
-  assert.equal(en.ui_refresh_label, "Design refresh (preview)");
-  assert.match(en.ui_refresh_desc, /This browser only\.$/);
+test("Settings > View has no design switch, and its texts are not shown anywhere", () => {
+  const tab = html.slice(html.indexOf('id="tab-prefs"'));
+  assert.doesNotMatch(tab, /ui_refresh_label|ui_refresh_desc|Design refresh/);
+  assert.doesNotMatch(appSrc, /ui_refresh_label|ui_refresh_desc/);
 });
 
 test("every rule in refresh.css is scoped under html.ui-refresh", () => {

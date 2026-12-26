@@ -1,4 +1,4 @@
-# Design refresh (preview): every change, and its old equivalent
+# The design (formerly the "design refresh" preview): every change, and its old equivalent
 
 The design refresh is built beside the current design, behind one switch, so that either can be removed later. This file lists every file and function the refresh touched: what was added, where, and what the classic equivalent is. Every addition in the code is also tagged `UI-REFRESH` (CSS, JS, HTML and server comments; JSON locale files cannot carry comments, so their keys are listed here).
 
@@ -204,8 +204,40 @@ The refresh's third theme is gone; the refresh has Day and Night, the two the cl
 - **Not rewritten:** the published 2026.11.0 release notes, which list three themes. The next release's notes should say the third was removed.
 - `test/uiRefreshTheme.test.js`, `test/uiRefreshTokens.test.js`.
 
+## Day palette (owner, 2026-12-01)
+
+The refresh's Day theme gets the palette Night got on 2026-11-27, on a light background: Night's sibling, the same roles and the same clean-ups. It replaces Part 1's Day values (the cream page `#FFF4D6`, and the indigo `#263BAA` that served both the Print button and the Printing state). Layouts, spacing, sizes, order and icons are unchanged; the classic design is untouched. The owner saw it first as a preview (`?day=new`, 2026-11-30) and adopted it; the preview switch is removed.
+
+| Role | Colour | Tokens |
+|---|---|---|
+| Page background | `#F3F4F6` | `--chassis` |
+| Cards, top bar, panels | `#FFFFFF` | `--panel`, `--tb-bg` |
+| Raised surfaces | `#F7F8FA` | `--panel-2` |
+| Borders and dividers | `#D5D9DF`, `#E3E6EA` | `--line`; `--line-soft`, `--line-2` |
+| Text | `#16181C`, `#4B5360`, `#667080` | `--ink`, `--ink-dim`, `--ink-faint` |
+| Primary actions | `#2F5D86`, white text | `--brand`, `--brand-ink`, `--accent`, `--tb-accent`, `--btn-p-*` |
+| Printing | `#0F766E` | `--busy`, `--uz-printing` |
+| Complete | `#1F7A4D` | `--complete`, `--ok` |
+| Paused and attention | `#8A5A00` | `--paused`, `--signal`, `--uz-paused` |
+| Idle and Offline | `#5B6470` | `--idle`, `--offline`, `--st-idle`, `--st-offline`, `--lane-active` |
+| Errors, E-Stop | as they were | `--bad`, `--btn-ds-*` |
+
+- Every text and state colour reaches 4.5:1 on the page, a card and a raised surface (`test/uiRefreshTokens.test.js`).
+- Printing no longer has the primary's colour, so a state never looks like a button; Idle no longer shows in green.
+- As in Night, where a token cannot reach: a 1px neutral line under the printer's name whatever the state, a flat progress fill, no halo on the status badge, a neutral outline for the active filament slot, neutral navigation icons and a slate fill for what is selected. A white card on a light grey page keeps a border and a faint shadow.
+- Checked on the farm at 1440: Full, Compact, Camera, List, Files, Health, Utilization, the Library, every Settings tab, the camera dialog; and Full at 390. A scan of every visible element found no cream and no indigo or purple left.
+- Not changed: filament swatches, printer previews, the logo, the icon files, Maintenance and Updating (`--violet*`).
+- `test/uiRefreshDayPalette.test.js`, `test/uiRefreshTokens.test.js`.
+
 ## Status
 
-Preview. Off by default; each browser switches it on in Settings > View. Some screens are only recoloured, and details may change.
+**The regular design since 2026.12.0** (owner, 2026-12-01: "disable the preview option, make new day and night as the regular day and night"). It is no longer a preview and no longer a choice:
+
+- `<html>` carries the class `ui-refresh` in `index.html` itself; the first-paint script decides only the theme. A browser's stored `snapcon-ui` and a `?ui=` in the address are not read any more.
+- The "Design refresh (preview)" switch is gone from Settings > View, with `applyUiRefresh()` and `syncUiRefreshSwitch()` (`public/app.js`). `uiRefresh()` stays and is always true.
+- The classic design can no longer be reached. Its rules are still in `style.css`, which `refresh.css` is written on top of, and its branches are still in `app.js` behind `uiRefresh()`; the card golden files still pin its HTML. **Removing them, and merging the two stylesheets, is a task of its own and is not done.**
+- The "Printer card layout" setting (New or Classic) is a different thing and is unchanged; New was already the default.
+- The texts `settings.view.ui_refresh_label` and `ui_refresh_desc` are no longer shown; they stay in the language files.
+- `test/uiRefreshSwitch.test.js` (now "the design is always on"), `test/uiRefreshTheme.test.js`.
 
 Recorded separately, not fixed here: `docs/TODO.md` §43, the `probeCached()` offline-cache key shared by printers without a url.

@@ -278,6 +278,8 @@ function createNetFs({
     threemfRead: (p, ro, o) => submit("threemfRead", [p, ro], opts(p, o)),
     threemfPlateThumbnail: (p, plate, o) => submit("threemfPlateThumbnail", [p, plate], opts(p, o)),
     threemfPlateGcode: (p, plate, o) => submit("threemfPlateGcode", [p, plate], opts(p, { timeoutMs: 60000, ...o })),
+    // The start of a plate only (a plate too large to read whole).
+    threemfPlateGcodeHead: (p, plate, o) => submit("threemfPlateGcodeHead", [p, plate], opts(p, o)),
 
     // A Readable over the file, one chunk per worker round trip, each with its
     // own timeout: a NAS that dies mid-read fails the stream (and the upload

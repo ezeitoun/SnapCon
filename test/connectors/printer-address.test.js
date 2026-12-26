@@ -268,10 +268,13 @@ test("the save path composes the url before the blank-url filter and the identit
   const save = serverSrc.slice(serverSrc.indexOf('app.post("/api/config"'), serverSrc.indexOf('app.post("/api/config"') + 3000);
   const compose = save.indexOf("...resolvePrinterAddress(p)");
   const filter = save.indexOf(".filter(p => p && p.url)");
-  const match = save.indexOf("PRINTERS.find(ep => ep.url === String(p.url))");
+  // The identity match is existingPrintersForRows() since 2026-12-01
+  // (test/printerSaveIds.test.js): a row's own id first, then its address.
+  const match = save.indexOf("existingPrintersForRows(rows, PRINTERS)");
   assert.ok(compose > 0 && filter > compose, "compose happens before the filter that would drop the row");
   assert.ok(match > filter, "the id/url identity match still runs on the canonical url");
-  assert.ok(save.includes("(p.id && PRINTERS.find(ep => ep.id === p.id))"), "id is still matched first, so ids stay stable");
+  const fn = serverSrc.slice(serverSrc.indexOf("function existingPrintersForRows("), serverSrc.indexOf("\n}\n", serverSrc.indexOf("function existingPrintersForRows(")));
+  assert.ok(fn.indexOf("ep.id === r.id") > 0 && fn.indexOf("ep.id === r.id") < fn.indexOf("ep.url === String(r.url)"), "id is still matched first, so ids stay stable");
 });
 
 test("publicCfg still sends the whole printer record, so ip/port reach the Settings rows", () => {

@@ -301,3 +301,35 @@ test("compatibility: the contradiction needs the full pattern, product half diff
   const good = parseFilename("U1_1.6.0.267_20260815150420_upgrade.bin");
   assert.equal(reject({ hardFail: [], warnings: [], filename: good }, "U1"), null);
 });
+
+// A refusal used to exist only as an in-memory status row, dropped after a
+// while: a custom-firmware printer refused on 2026-12-04 left nothing in the
+// audit log or the service log. The route's own reject() runs here.
+test("a refused printer is written to the audit log, with who asked, the file and the reason", () => {
+  const vm = require("vm");
+  const at = serverSrc.indexOf("  const reject = (p, idx, error, status) => {");
+  assert.ok(at > 0, "the route's reject()");
+  const src = serverSrc.slice(at, serverSrc.indexOf("\n  };\n", at) + 5);
+  const run = busy => {
+    const env = { path: require("path"), rejected: [], audits: [], states: [], actor: { userId: "u1", userLabel: "Admin" },
+      resolved: { file: "/firmware/U1_2.1.2.159_upgrade.bin" }, fwBusyWith: () => busy };
+    env.fwSet = (id, st) => env.states.push([id, st.phase]);
+    env.auditLog = { log: e => env.audits.push(e) };
+    vm.createContext(env);
+    vm.runInContext(src + '\nreject({ id: "p_pink", name: "U1 Pink" }, 3, "U1 Pink runs custom firmware and was not updated", 409);\nreject(null, 9, "No such printer");', env);
+    return env;
+  };
+  const env = run(false);
+  assert.equal(env.audits.length, 1, "one entry for the printer; none for a reference that names no printer");
+  const a = env.audits[0];
+  assert.deepEqual([a.category, a.event, a.userId, a.userLabel, a.printerId, a.printerName],
+    ["admin", "firmware-deploy-refused", "u1", "Admin", "p_pink", "U1 Pink"]);
+  assert.equal(a.detail.file, "U1_2.1.2.159_upgrade.bin", "the file's name, not the server's folder");
+  assert.equal(a.detail.reason, "U1 Pink runs custom firmware and was not updated");
+  assert.deepEqual(env.states, [["p_pink", "rejected"]]);
+  assert.equal(env.rejected.length, 2);
+  // A printer already being updated keeps its live status, and the refusal is still recorded.
+  const busy = run(true);
+  assert.deepEqual(busy.states, []);
+  assert.equal(busy.audits.length, 1);
+});
